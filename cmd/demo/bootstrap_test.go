@@ -61,7 +61,7 @@ func newSandbox(t *testing.T, os_ string) *sandbox {
 		s.stub(tool, "")
 	}
 	// The stubbed go build makes a runner that only logs its arguments.
-	s.stub("go", `[ "$1" = env ] && echo go1.25.5
+	s.stub("go", `[ "$1" = env ] && echo go1.25.7
 [ "$1" = build ] && mkdir -p "${3%/*}" && printf '#!/bin/sh\necho "runner $*" >> "$STUB_LOG"\n' > "$3" && chmod +x "$3"
 exit 0`)
 	s.docker("ok", 8, 104)
