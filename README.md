@@ -207,11 +207,8 @@ Done:
 - [x] Local demo ticketing and readable Incident milestone logs ([#89](https://github.com/itsankoff/incident-copilot/issues/89))
 - [x] The CrashLoopBackOff Detector in the Sensor ([#54](https://github.com/itsankoff/incident-copilot/issues/54))
 - [x] One-command local demo, `make demo` ([#90](https://github.com/itsankoff/incident-copilot/issues/90), PR [#82](https://github.com/itsankoff/incident-copilot/pull/82))
+- [x] SQL migrations for the Control plane store ([#94](https://github.com/itsankoff/incident-copilot/issues/94), PR [#102](https://github.com/itsankoff/incident-copilot/pull/102))
 - [x] ADRs on the autonomy and trust model, and on product scope and platform seams
-
-In progress:
-
-- [ ] SQL migrations for the Control plane store ([#94](https://github.com/itsankoff/incident-copilot/issues/94), PR [#102](https://github.com/itsankoff/incident-copilot/pull/102))
 
 Planned:
 
