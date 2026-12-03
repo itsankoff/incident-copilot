@@ -46,18 +46,29 @@ func openDB(t *testing.T, path string) *sql.DB {
 	return db
 }
 
-// withExtraMigrations returns the store's migrations plus test-only SQL files.
+// withExtraMigrations returns the store's migrations up to 00003, plus
+// test-only SQL files. The set is frozen so that later
+// migrations cannot change the tables a test-only migration is written for.
 func withExtraMigrations(extra map[string]string) migrate.Migrations {
 	fsys := fstest.MapFS{}
 	entries, _ := fs.ReadDir(Migrations.FS, ".")
 	for _, e := range entries {
+		if e.Name() > "00004" {
+			continue
+		}
 		b, _ := fs.ReadFile(Migrations.FS, e.Name())
 		fsys[e.Name()] = &fstest.MapFile{Data: b}
 	}
 	for name, text := range extra {
 		fsys[name] = &fstest.MapFile{Data: []byte(text)}
 	}
-	return migrate.Migrations{FS: fsys, Go: Migrations.Go}
+	var goMigrations []*goose.Migration
+	for _, m := range Migrations.Go {
+		if m.Version <= 3 {
+			goMigrations = append(goMigrations, m)
+		}
+	}
+	return migrate.Migrations{FS: fsys, Go: goMigrations}
 }
 
 // A fresh database and one of each shape the store's in-code DDL built
