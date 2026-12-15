@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -284,11 +285,15 @@ func TestTicketSeverityFollowsTheHighestFiringSignal(t *testing.T) {
 	}
 }
 
-// gatedLLM submits an empty RCA once release is closed, after closing started.
-type gatedLLM struct{ started, release chan struct{} }
+// gatedLLM submits an empty RCA once release is closed, after closing started
+// on its first request. The empty RCA fails Gate 1, so it is asked again.
+type gatedLLM struct {
+	once             sync.Once
+	started, release chan struct{}
+}
 
 func (g *gatedLLM) Complete(context.Context, llm.Request) (llm.Response, error) {
-	close(g.started)
+	g.once.Do(func() { close(g.started) })
 	<-g.release
 	resp := submit(RCA{Confidence: Confidence{Level: "low"}})
 	resp.Model = "vendor/model"

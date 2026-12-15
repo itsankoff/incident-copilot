@@ -81,11 +81,11 @@ Wait about a minute, then save the run's part of the audit log:
 audit | jq -c --argjson s "$SEQ" 'select(.seq > $s)' > "$RUN/audit.jsonl"
 jq -c '[.seq, .type, .incident, (.data.kind // .data.outcome // .data.ref // "")]' "$RUN/audit.jsonl"
 # expect signal.received, triage.decision open, ticket.created, investigation.started, then llm.request and
-# llm.response pairs with two evidence.query ok, then gate1.rca, investigation.finished, and ticket.commented rca.
+# llm.response pairs with two evidence.query ok, then gate1.rca (twice after a repair), rca.final, investigation.finished, and ticket.commented rca.
 # If ticket.commented rca is missing, wait and save again.
 ```
 
-With `openrouter/free`, a step may be answered by a model that writes malformed tool-call arguments, and some providers then refuse the next request. The RCA comment then says **No RCA** and the audit log has an `llm.error`. The redaction checks below still hold. To see a full RCA, run the test again.
+With `openrouter/free`, a step may be answered by a model that writes malformed tool-call arguments, and some providers then refuse the next request. The RCA comment then says **Incomplete:**, with the failed request in its gaps, and the audit log has an `llm.error`. The redaction checks below still hold. To see a full RCA, run the test again.
 
 ## 4. No secret reached the audit log
 

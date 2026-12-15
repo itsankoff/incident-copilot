@@ -82,7 +82,7 @@ type stepFailure struct {
 func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Declaration, rca *RCA, ledger []ledgerEntry) []stepFailure {
 	claims := map[string]bool{}
 	if rca != nil {
-		for _, c := range append(slices.Clone(rca.Summary), rca.Confidence.Claims...) {
+		for _, c := range rca.claims() {
 			claims[c.ID] = true
 		}
 	}

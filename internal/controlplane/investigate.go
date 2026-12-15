@@ -22,7 +22,7 @@ import (
 
 // PromptVersion names the RCA loop's prompts and tools. Change it whenever
 // they change, so investigations stay comparable.
-const PromptVersion = "rca-v2"
+const PromptVersion = "rca-v3"
 
 // Budget bounds one investigation. Running out still writes an RCA.
 type Budget struct {
@@ -65,19 +65,44 @@ var claimSchema = `{"type":"object","required":["id","statement","kind","cites"]
 	`"id":{"type":"string"},"statement":{"type":"string"},"kind":{"type":"string","enum":["observed","inferred"]},` +
 	`"cites":{"type":"array","items":{"type":"string"},"description":"observed: Evidence ref callIds; inferred: ids of other claims"}}}`
 
+func claimsSchema(description string) string {
+	return `{"type":"array","description":"` + description + `","items":` + claimSchema + `}`
+}
+
 var submitSpec = llm.ToolSpec{
 	Name:        submitTool,
 	Description: "Submit the root-cause analysis. This ends the investigation.",
-	Parameters: json.RawMessage(`{"type":"object","required":["summary","confidence"],"properties":{` +
-		`"summary":{"type":"array","items":` + claimSchema + `},` +
+	Parameters: json.RawMessage(`{"type":"object","required":["summary","started_at","introduced_by","impact","confidence","evidence_ledger","gaps"],"properties":{` +
+		`"summary":` + claimsSchema("what is wrong and why") + `,` +
+		`"started_at":{"type":"object","required":["at","claims"],"properties":{` +
+		`"at":{"type":"string","description":"RFC 3339 time the problem began, or empty when not known"},"claims":` + claimsSchema("why it began then") + `}},` +
+		`"introduced_by":{"type":"object","required":["type","ref","claims"],"properties":{` +
+		`"type":{"type":"string","enum":["rollout_revision","commit","config_diff","image","none_found"]},` +
+		`"ref":{"type":"string","description":"the revision, commit, config diff, or image; empty for none_found"},` +
+		`"target":{"type":"object","description":"the workload the change was made to, only when it is not the Incident's Target","required":["kind","name"],"properties":{` +
+		`"namespace":{"type":"string"},"kind":{"type":"string"},"name":{"type":"string"}}},` +
+		`"claims":` + claimsSchema("why this change introduced the problem, or what was checked when none_found") + `}},` +
+		`"impact":` + claimsSchema("who and what is affected, and how") + `,` +
 		`"confidence":{"type":"object","required":["level","claims"],"properties":{` +
-		`"level":{"type":"string","enum":["low","medium","high"]},"claims":{"type":"array","items":` + claimSchema + `}}}}}`),
+		`"level":{"type":"string","enum":["low","medium","high"]},"claims":` + claimsSchema("why this level") + `}},` +
+		`"evidence_ledger":{"type":"object","required":["affected","checked_healthy","changed_other_reason","not_checked"],"properties":{` +
+		`"affected":` + claimsSchema("what is affected") + `,` +
+		`"checked_healthy":` + claimsSchema("what was checked and is healthy") + `,` +
+		`"changed_other_reason":` + claimsSchema("what changed, but for another reason") + `,` +
+		`"not_checked":` + claimsSchema("what was not checked; may cite nothing, or the failed query") + `}},` +
+		`"gaps":` + claimsSchema("what is not known and why; may cite nothing, or the failed query") + `}}`),
 }
 
 // systemPrompt lives in a file named for PromptVersion (CONTRIBUTING.md).
 //
-//go:embed prompts/rca-v2.txt
+//go:embed prompts/rca-v3.txt
 var systemPrompt string
+
+// repairPrompt goes back to the model with the findings when its first RCA
+// fails Gate 1.
+//
+//go:embed prompts/rca-v3-repair.txt
+var repairPrompt string
 
 // incidentBrief is all the model learns about the Incident: identifiers only,
 // never Alert annotations (ADR 0003 D4). The source link is redacted before it
@@ -123,6 +148,10 @@ type loopSpec struct {
 	// accept reads a submission's arguments. An error goes back to the model,
 	// which may submit again.
 	accept func(arguments string) error
+	// check, when set, runs on each accepted submission with the Evidence
+	// queries so far. Non-empty feedback goes back to the model instead of
+	// ending the loop; an error is an audit failure.
+	check func(ledger []ledgerEntry) (feedback string, err error)
 }
 
 // loopRun is what a loop leaves behind.
@@ -138,7 +167,9 @@ type loopRun struct {
 
 // investigation is what the RCA loop leaves behind.
 type investigation struct {
-	rca *RCA // nil when no answer came before a budget or an error ended it
+	rca      *RCA          // the model's last RCA; nil when none came before a budget or an error ended the loop
+	failures []gateFailure // Gate 1 on rca
+	attempts int           // RCAs Gate 1 checked: 2 after a repair
 	loopRun
 }
 
@@ -179,6 +210,23 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 			inv.rca = &r
 			return nil
 		},
+		// Gate 1 runs on every RCA. The first that fails goes back to the
+		// model once with the findings (ADR 0003 D4); the second stands.
+		check: func(ledger []ledgerEntry) (string, error) {
+			inv.attempts++
+			inv.failures = gate1(inv.rca, ledger)
+			repair := len(inv.failures) > 0 && inv.attempts == 1
+			if err := v.audit.Append(v.now(), "gate1.rca", inc.ID, map[string]any{
+				"attempt": inv.attempts, "passed": len(inv.failures) == 0, "failures": inv.failures, "rca": inv.rca, "repair": repair,
+			}); err != nil {
+				return "", err
+			}
+			if !repair {
+				return "", nil
+			}
+			v.logger.Info("rca.repair", "incident", inc.ID, "failures", len(inv.failures))
+			return repairFeedback(inv.failures), nil
+		},
 	})
 	if err != nil {
 		return err
@@ -186,21 +234,29 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 	if ctx.Err() != nil {
 		return v.cancelled(inc, inv, context.Cause(ctx).Error())
 	}
-	failures := gate1(inv.rca, inv.ledger)
-	// What the ticket shows: the submitted RCA, its failures, and the
-	// confidence after Gate 1.
-	if err := v.audit.Append(v.now(), "gate1.rca", inc.ID, map[string]any{
-		"passed": len(failures) == 0, "failures": failures, "rca": inv.rca, "confidence": confidence(inv, failures),
+	// There is always an RCA (ADR 0002 D7): when the loop stopped before an
+	// RCA stood, the ticket shows what was gathered, with the stop in gaps.
+	shown, from := inv.rca, "model"
+	if !inv.submitted {
+		shown = withStop(inv.rca, inv.stopped)
+		if inv.rca == nil {
+			from = "control plane"
+		}
+	}
+	conf := confidence(inv)
+	if err := v.audit.Append(v.now(), "rca.final", inc.ID, map[string]any{
+		"from": from, "attempts": inv.attempts, "passed": inv.rca != nil && len(inv.failures) == 0,
+		"rca": shown, "confidence": conf, "exhausted": inv.exhausted,
 	}); err != nil {
 		return err
 	}
 	if err := v.audit.Append(v.now(), "investigation.finished", inc.ID, map[string]any{
 		"model": v.model, "answeredBy": inv.models, "promptVersion": PromptVersion,
-		"stopped": inv.stopped, "steps": inv.steps, "tokens": inv.tokens,
+		"stopped": inv.stopped, "exhausted": inv.exhausted, "steps": inv.steps, "tokens": inv.tokens,
 	}); err != nil {
 		return err
 	}
-	msg, outcome := "investigation.finished", []any{"incident", inc.ID, "confidence", confidence(inv, failures),
+	msg, outcome := "investigation.finished", []any{"incident", inc.ID, "confidence", conf,
 		"steps", inv.steps, "duration", v.now().Sub(start).Round(time.Millisecond).String()}
 	if inv.exhausted != "" {
 		msg, outcome = "investigation.exhausted", append(outcome, "budget", inv.exhausted)
@@ -212,7 +268,7 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 		return v.cancelled(inc, inv, fmt.Sprintf("ticket %s was closed by a human (%s) before the RCA was posted", inc.TicketRef, reason))
 	}
 	if err == nil {
-		err = v.tickets.Comment(ctx, inc.TicketRef, v.render(inv, failures))
+		err = v.tickets.Comment(ctx, inc.TicketRef, v.render(inc, inv, shown, conf))
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -224,7 +280,34 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 		return err
 	}
 	v.logger.Info("rca.posted", "incident", inc.ID, "ref", inc.TicketRef)
-	return v.advise(ctx, inc, inv.rca, inv.ledger, confidence(inv, failures))
+	// Advice is drafted only from the model's RCA, never from the Control
+	// plane's account of a loop that produced none.
+	if inv.rca == nil {
+		shown = nil
+	}
+	return v.advise(ctx, inc, shown, inv.ledger, conf)
+}
+
+// repairFeedback is what the model reads back when its RCA fails Gate 1 the
+// first time.
+func repairFeedback(failures []gateFailure) string {
+	b, _ := json.Marshal(map[string]any{"error": strings.TrimSpace(repairPrompt), "gate1": failures}) // strings only
+	return string(b)
+}
+
+// withStop is r, or an RCA with nothing from the model when r is nil, with
+// the reason the loop stopped recorded in its gaps.
+func withStop(r *RCA, stopped string) *RCA {
+	var out RCA
+	what := "the model submitted an RCA"
+	if r != nil {
+		out = *r
+		out.Gaps = slices.Clone(r.Gaps)
+		what = "the model repaired its RCA"
+	}
+	out.Gaps = append(out.Gaps, Claim{ID: "stopped", Kind: Recorded,
+		Statement: fmt.Sprintf("The investigation stopped before %s: %s.", what, stopped)})
+	return &out
 }
 
 // cancelled records that inc's investigation stopped, for reason, before
@@ -319,6 +402,16 @@ func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec
 			b, _ := json.Marshal(map[string]string{"error": "arguments do not match the " + spec.submit.Name + " schema: " + err.Error()})
 			return string(b), nil
 		}
+		if spec.check != nil {
+			feedback, err := spec.check(inv.ledger)
+			if err != nil {
+				return "", err
+			}
+			if feedback != "" {
+				logStep(spec.submit.Name, false)
+				return feedback, nil
+			}
+		}
 		logStep(spec.submit.Name, true)
 		inv.submitted = true
 		return `{"ok":true}`, nil
@@ -388,12 +481,14 @@ func toolNames(tools []llm.ToolSpec) []string {
 	return out
 }
 
-// render is the RCA as a ticket comment, with every Claim's citations.
-func (v *Investigator) render(inv investigation, failures []gateFailure) string {
+// render is the RCA as a ticket comment. Every section has a fixed place
+// and is always shown, so every RCA reads the same way; each Claim shows its
+// citations, and a Claim that fails Gate 1 is labelled.
+func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, conf string) string {
 	var b strings.Builder
 	b.WriteString("## Root-cause analysis\n\n")
 	failed := map[string][]string{}
-	for _, f := range failures {
+	for _, f := range inv.failures {
 		failed[f.Claim] = append(failed[f.Claim], f.Reason)
 	}
 	tools := map[string]string{}
@@ -414,34 +509,86 @@ func (v *Investigator) render(inv investigation, failures []gateFailure) string 
 				}
 			}
 			cited := "cites nothing"
-			if len(cites) > 0 {
+			switch {
+			case c.Kind == Recorded:
+				cited = "recorded by the Control plane"
+			case len(cites) > 0:
 				cited = "cites " + strings.Join(cites, ", ")
 			}
 			fmt.Fprintf(&b, "- **%s** (%s): %s · %s\n", c.ID, c.Kind, c.Statement, cited)
-			for _, r := range failed[c.ID] {
-				fmt.Fprintf(&b, "  - ⚠ fails Gate 1: %s\n", r)
+			for _, reason := range failed[c.ID] {
+				fmt.Fprintf(&b, "  - ⚠ not based on source evidence: %s\n", reason)
 			}
 		}
 	}
+	section := func(title string) { fmt.Fprintf(&b, "\n### %s\n\n", title) }
 
 	switch {
 	case inv.rca == nil:
-		fmt.Fprintf(&b, "**No RCA:** the investigation stopped before the model answered: %s.\n\n**Confidence:** low\n\n", inv.stopped)
-	case len(failures) > 0:
-		fmt.Fprintf(&b, "**Confidence:** low (capped from %q: claims below fail Gate 1)\n\n", inv.rca.Confidence.Level)
+		fmt.Fprintf(&b, "**Incomplete:** the investigation stopped before the model submitted an RCA: %s. The sections below hold what was gathered.\n\n", inv.stopped)
+	case !inv.submitted:
+		fmt.Fprintf(&b, "**Incomplete:** the investigation stopped before the model repaired its RCA: %s. Its first RCA is shown.\n\n", inv.stopped)
+	}
+	switch {
+	case inv.rca == nil:
+		b.WriteString("**Confidence:** low (no RCA from the model)\n")
+	case len(inv.failures) > 0:
+		fmt.Fprintf(&b, "**Confidence:** low (capped from %q: the RCA fails Gate 1 after %d %s)\n", inv.rca.Confidence.Level, inv.attempts, plural(inv.attempts, "attempt"))
 	default:
-		fmt.Fprintf(&b, "**Confidence:** %s\n\n", inv.rca.Confidence.Level)
+		fmt.Fprintf(&b, "**Confidence:** %s\n", conf)
 	}
-	if inv.rca != nil {
-		b.WriteString("### Summary\n\n")
-		claims(inv.rca.Summary)
-		b.WriteString("\n### Confidence\n\n")
-		claims(inv.rca.Confidence.Claims)
-		for _, r := range failed[""] {
-			fmt.Fprintf(&b, "- ⚠ fails Gate 1: %s\n", r)
+	for _, reason := range failed[""] {
+		fmt.Fprintf(&b, "\n- ⚠ fails Gate 1: %s", reason)
+	}
+	if len(failed[""]) > 0 {
+		b.WriteString("\n")
+	}
+
+	section("Summary")
+	claims(r.Summary)
+	section("Started at")
+	if r.StartedAt.At == "" {
+		b.WriteString("_Not known._\n\n")
+	} else {
+		fmt.Fprintf(&b, "%s\n\n", r.StartedAt.At)
+	}
+	claims(r.StartedAt.Claims)
+	section("Introduced by")
+	switch ib := r.IntroducedBy; ib.Type {
+	case "":
+		b.WriteString("_Not determined._\n\n")
+	case NoneFound:
+		b.WriteString("**None found** (`none_found`): no change was found that introduced this.\n\n")
+	default:
+		fmt.Fprintf(&b, "%s `%s`", ib.Type, ib.Ref)
+		if t := ib.Target; t != nil && inc.Target != nil && (t.Namespace != inc.Target.Namespace || t.Kind != inc.Target.Kind || t.Name != inc.Target.Name) {
+			fmt.Fprintf(&b, " on `%s`, another Target than this Incident's (`%s`)", t, inc.Target)
 		}
+		b.WriteString("\n\n")
 	}
-	b.WriteString("\n### Evidence\n\n")
+	claims(r.IntroducedBy.Claims)
+	section("Impact")
+	claims(r.Impact)
+	section("Confidence")
+	claims(r.Confidence.Claims)
+	section("Evidence ledger")
+	for _, part := range []struct {
+		title string
+		cs    []Claim
+	}{
+		{"Affected", r.EvidenceLedger.Affected},
+		{"Checked and healthy", r.EvidenceLedger.CheckedHealthy},
+		{"Changed for another reason", r.EvidenceLedger.ChangedOtherReason},
+		{"Not checked", r.EvidenceLedger.NotChecked},
+	} {
+		fmt.Fprintf(&b, "**%s**\n\n", part.title)
+		claims(part.cs)
+		b.WriteString("\n")
+	}
+	section("Gaps")
+	claims(r.Gaps)
+
+	section("Evidence queries")
 	if len(inv.ledger) == 0 {
 		b.WriteString("_No Evidence queries._\n")
 	}
@@ -454,18 +601,25 @@ func (v *Investigator) render(inv investigation, failures []gateFailure) string 
 			e.Ref.Window.Start.UTC().Format(time.RFC3339), e.Ref.Window.End.UTC().Format(time.RFC3339), outcome)
 	}
 	answered := slices.Compact(slices.Clone(inv.models))
-	fmt.Fprintf(&b, "\nModel `%s` (answered by %s) · prompt %s · %d steps, %d tokens · %s\n",
-		v.model, codeList(answered), PromptVersion, inv.steps, inv.tokens, inv.stopped)
+	fmt.Fprintf(&b, "\nModel `%s` (answered by %s) · prompt %s · %d steps, %d tokens · %d RCA %s · %s\n",
+		v.model, codeList(answered), PromptVersion, inv.steps, inv.tokens, inv.attempts, plural(inv.attempts, "attempt"), inv.stopped)
 	return b.String()
 }
 
-// confidence is the RCA's level after Gate 1: low without an answer or when
-// any check fails.
-func confidence(inv investigation, failures []gateFailure) string {
-	if inv.rca == nil || len(failures) > 0 {
+// confidence is the RCA's level after Gate 1: low without an RCA from the
+// model or when any check fails, whatever level the model gave.
+func confidence(inv investigation) string {
+	if inv.rca == nil || len(inv.failures) > 0 {
 		return "low"
 	}
 	return inv.rca.Confidence.Level
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
 }
 
 func codeList(ss []string) string {

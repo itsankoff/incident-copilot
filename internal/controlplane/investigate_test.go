@@ -74,7 +74,12 @@ func callTools(names ...string) llm.Response {
 	return llm.Response{Message: m, FinishReason: "tool_calls"}
 }
 
+// submit submits rca, with introduced_by none_found when it names no type,
+// so a test RCA passes Gate 1 on its claims alone.
 func submit(rca RCA) llm.Response {
+	if rca.IntroducedBy.Type == "" {
+		rca.IntroducedBy.Type = NoneFound
+	}
 	b, _ := json.Marshal(rca)
 	return llm.Response{Message: llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "final", Name: "submit_rca", Arguments: string(b)}}}, FinishReason: "tool_calls"}
 }
@@ -172,7 +177,7 @@ func TestAlertGetsAnRCAWhoseClaimsCiteTheEvidenceQueries(t *testing.T) {
 			t.Errorf("RCA lacks %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "fails Gate 1") {
+	if strings.Contains(body, "not based on source evidence") || strings.Contains(body, "fails Gate 1") {
 		t.Errorf("a well-cited RCA failed Gate 1:\n%s", body)
 	}
 	for _, c := range l.calls {
@@ -209,12 +214,13 @@ func TestGate1CatchesARefFromAnotherIncidentAndAFailedCall(t *testing.T) {
 	h.cp.Wait()
 	h.send(tokenProd, alert("KubePodCrashLooping", "bbb", map[string]string{"namespace": "demo", "deployment": "inventory"}))
 
-	if body := h.rcaComment("1"); strings.Contains(body, "fails Gate 1") || !strings.Contains(body, "**Confidence:** high") {
+	if body := h.rcaComment("1"); strings.Contains(body, "not based on source evidence") || !strings.Contains(body, "**Confidence:** high") {
 		t.Errorf("first RCA should pass:\n%s", body)
 	}
+	// The second RCA fails, goes back to the model, and fails the same way.
 	body := h.rcaComment("2")
 	for _, want := range []string{
-		"**Confidence:** low (capped from \"high\"",
+		"**Confidence:** low (capped from \"high\": the RCA fails Gate 1 after 2 attempts)",
 		"cites " + first + ", which is not an Evidence query of this Incident",
 		"whose Evidence query failed",
 		"cites c9, which is not another claim",
@@ -223,12 +229,15 @@ func TestGate1CatchesARefFromAnotherIncidentAndAFailedCall(t *testing.T) {
 			t.Errorf("RCA lacks %q:\n%s", want, body)
 		}
 	}
-	if n := strings.Count(body, "fails Gate 1"); n != 3 {
+	if n := strings.Count(body, "⚠ not based on source evidence"); n != 3 {
 		t.Errorf("%d Gate 1 failures, want 3 (c1, c2, c4):\n%s", n, body)
 	}
 	gates := ofType(h.auditLog(), "gate1.rca")
-	if len(gates) != 2 || !strings.Contains(string(gates[1].Data), `"passed":false`) || !strings.Contains(string(gates[1].Data), `"confidence":"low"`) || gates[1].Incident != 2 {
+	if len(gates) != 3 || !strings.Contains(string(gates[2].Data), `"passed":false`) || !strings.Contains(string(gates[2].Data), `"attempt":2`) || gates[2].Incident != 2 {
 		t.Errorf("gate1.rca audit = %+v", gates)
+	}
+	if final := ofType(h.auditLog(), "rca.final"); len(final) != 2 || !strings.Contains(string(final[1].Data), `"confidence":"low"`) {
+		t.Errorf("rca.final audit = %+v", final)
 	}
 }
 
@@ -242,7 +251,7 @@ func TestAModelThatNeverStopsIsCutOffByTheStepBudget(t *testing.T) {
 	if model.n != 3 || len(l.callIDs()) != 3 {
 		t.Errorf("LLM requests %d, Evidence queries %d; want 3 each", model.n, len(l.callIDs()))
 	}
-	for _, want := range []string{"**No RCA:**", "step budget of 3 ran out", "**Confidence:** low"} {
+	for _, want := range []string{"**Incomplete:** the investigation stopped before the model submitted an RCA", "step budget of 3 ran out", "**Confidence:** low"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("RCA lacks %q:\n%s", want, body)
 		}
@@ -265,7 +274,7 @@ func TestGate1TakesARepeatedClaimOnceAndRefusesAReusedID(t *testing.T) {
 		ref := refsIn(t, req)["workload_state"]
 		c1 := Claim{ID: "c1", Statement: "Crash-looping.", Kind: Observed, Cites: []string{ref}}
 		other := c1
-		if n == 4 {
+		if n >= 4 { // the second Incident, both attempts
 			other.Statement = "Something else."
 		}
 		return submit(RCA{Summary: []Claim{c1}, Confidence: Confidence{Level: "high", Claims: []Claim{other}}})
@@ -275,11 +284,11 @@ func TestGate1TakesARepeatedClaimOnceAndRefusesAReusedID(t *testing.T) {
 	h.cp.Wait()
 	h.send(tokenProd, alert("KubePodCrashLooping", "bbb", map[string]string{"namespace": "demo", "deployment": "inventory"}))
 
-	if body := h.rcaComment("1"); strings.Contains(body, "fails Gate 1") {
+	if body := h.rcaComment("1"); strings.Contains(body, "not based on source evidence") {
 		t.Errorf("a repeated claim failed Gate 1:\n%s", body)
 	}
 	body := h.rcaComment("2")
-	if n := strings.Count(body, `claim id "c1" names two different claims`); n != 2 { // shown under both
+	if n := strings.Count(body, `not based on source evidence: claim id "c1" names two different claims`); n != 2 { // shown under both
 		t.Errorf("reused id reported %d times, want once per claim shown (2):\n%s", n, body)
 	}
 }
@@ -373,5 +382,253 @@ func TestAnInvestigationIsAuditedWholeAndReproducibly(t *testing.T) {
 	}
 	if c := ofType(log, "ticket.commented"); len(c) != 2 || !strings.Contains(string(c[0].Data), `"kind":"rca"`) {
 		t.Errorf("ticket.commented = %+v", c)
+	}
+}
+
+// auditData returns the Data of each audit entry of typ, decoded.
+func (h *harness) auditData(typ string) []map[string]any {
+	h.t.Helper()
+	var out []map[string]any
+	for _, e := range ofType(h.auditLog(), typ) {
+		var m map[string]any
+		if err := json.Unmarshal(e.Data, &m); err != nil {
+			h.t.Fatal(err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestAnRCAThatFailsGate1IsRepairedOnceAndBothAttemptsAreAudited(t *testing.T) {
+	l := &fakeLink{}
+	var feedback string
+	model := &scriptedLLM{script: func(n int, req llm.Request) llm.Response {
+		refs := refsIn(t, req)
+		cited := Claim{ID: "c1", Statement: "orders-new crash-loops.", Kind: Observed, Cites: []string{refs["workload_state"]}}
+		switch n {
+		case 1:
+			return callTools("workload_state", "events")
+		case 2:
+			return submit(RCA{Summary: []Claim{cited, {ID: "c2", Statement: "Uncited guess about the rollout.", Kind: Observed}},
+				Confidence: Confidence{Level: "medium", Claims: []Claim{{ID: "c3", Statement: "Seen directly.", Kind: Inferred, Cites: []string{"c1"}}}}})
+		}
+		feedback = req.Messages[len(req.Messages)-1].Content
+		return submit(RCA{Summary: []Claim{cited, {ID: "c2", Statement: "Events show back-off since the rollout.", Kind: Observed, Cites: []string{refs["events"]}}},
+			Confidence: Confidence{Level: "medium", Claims: []Claim{{ID: "c3", Statement: "Seen directly.", Kind: Inferred, Cites: []string{"c1", "c2"}}}}})
+	}}
+	h := startRCA(t, model, l, testBudget)
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+
+	body := h.rcaComment("1")
+	for _, want := range []string{"Events show back-off since the rollout.", "**Confidence:** medium", "2 RCA attempts"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("RCA lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Uncited guess") || strings.Contains(body, "not based on source evidence") {
+		t.Errorf("the ticket shows the first attempt:\n%s", body)
+	}
+	if !strings.Contains(feedback, `{"claim":"c2","reason":"cites nothing"}`) || !strings.Contains(feedback, "only chance to repair") {
+		t.Errorf("the model was told %q, want the Gate 1 findings", feedback)
+	}
+	gates := h.auditData("gate1.rca")
+	if len(gates) != 2 {
+		t.Fatalf("gate1.rca = %+v, want one per attempt", gates)
+	}
+	for i, want := range []map[string]any{
+		{"attempt": float64(1), "passed": false, "repair": true},
+		{"attempt": float64(2), "passed": true, "repair": false},
+	} {
+		for k, v := range want {
+			if gates[i][k] != v {
+				t.Errorf("gate1.rca %d: %s = %v, want %v", i+1, k, gates[i][k], v)
+			}
+		}
+	}
+	if s := fmt.Sprint(gates[0]["rca"]); !strings.Contains(s, "Uncited guess") {
+		t.Errorf("the first attempt is not audited: %s", s)
+	}
+	if f := h.auditData("rca.final"); len(f) != 1 || f[0]["attempts"] != float64(2) || f[0]["confidence"] != "medium" || f[0]["from"] != "model" {
+		t.Errorf("rca.final = %+v", f)
+	}
+}
+
+func TestAnRCAThatFailsTwiceIsLabelledAndCappedAtLow(t *testing.T) {
+	l := &fakeLink{}
+	model := &scriptedLLM{script: func(n int, req llm.Request) llm.Response {
+		if n == 1 {
+			return callTools("workload_state")
+		}
+		refs := refsIn(t, req)
+		return submit(RCA{
+			Summary: []Claim{
+				{ID: "c1", Statement: "orders-new crash-loops.", Kind: Observed, Cites: []string{refs["workload_state"]}},
+				{ID: "c2", Statement: "The database is down.", Kind: Observed},
+			},
+			Confidence: Confidence{Level: "high", Claims: []Claim{{ID: "c3", Statement: "Certain.", Kind: Inferred, Cites: []string{"c1", "c2"}}}},
+		})
+	}}
+	h := startRCA(t, model, l, testBudget)
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+
+	body := h.rcaComment("1")
+	for _, want := range []string{
+		"- **c2** (observed): The database is down. · cites nothing\n  - ⚠ not based on source evidence: cites nothing",
+		"**Confidence:** low (capped from \"high\": the RCA fails Gate 1 after 2 attempts)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("RCA lacks %q:\n%s", want, body)
+		}
+	}
+	if n := strings.Count(body, "not based on source evidence"); n != 1 {
+		t.Errorf("%d claims labelled, want only c2:\n%s", n, body)
+	}
+	if g := h.auditData("gate1.rca"); len(g) != 2 || g[1]["passed"] != false || g[1]["repair"] != false {
+		t.Errorf("gate1.rca = %+v, want two failed attempts, the second not sent back", g)
+	}
+	if f := h.auditData("rca.final"); len(f) != 1 || f[0]["confidence"] != "low" || f[0]["passed"] != false {
+		t.Errorf("rca.final = %+v", f)
+	}
+	if model.n != 3 {
+		t.Errorf("LLM requests %d, want 3: one repair only", model.n)
+	}
+}
+
+func TestTheTokenBudgetRunningOutStillWritesAnRCAWithTheGap(t *testing.T) {
+	l := &fakeLink{}
+	model := &scriptedLLM{script: func(int, llm.Request) llm.Response { return callTools("workload_state") }}
+	// Each response uses 120 tokens: the third crosses 250.
+	h := startRCA(t, model, l, Budget{Steps: 10, Tokens: 250, Time: time.Minute})
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+
+	body := h.rcaComment("1")
+	if model.n != 3 {
+		t.Errorf("LLM requests %d, want 3", model.n)
+	}
+	_, gaps, _ := strings.Cut(body, "### Gaps")
+	gaps, _, _ = strings.Cut(gaps, "### Evidence queries")
+	if !strings.Contains(gaps, "**stopped** (recorded): The investigation stopped before the model submitted an RCA: token budget of 250 ran out. · recorded by the Control plane") {
+		t.Errorf("gaps do not name the exhaustion:\n%s", body)
+	}
+	for _, want := range []string{"**Incomplete:**", "**Confidence:** low (no RCA from the model)", "### Summary", "### Evidence ledger"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("RCA lacks %q:\n%s", want, body)
+		}
+	}
+	for id := range l.callIDs() {
+		if !strings.Contains(body, id) {
+			t.Errorf("Evidence queries lack %s:\n%s", id, body)
+		}
+	}
+	f := h.auditData("rca.final")
+	if len(f) != 1 || f[0]["from"] != "control plane" || f[0]["exhausted"] != "tokens" || f[0]["confidence"] != "low" ||
+		!strings.Contains(fmt.Sprint(f[0]["rca"]), "token budget of 250 ran out") {
+		t.Errorf("rca.final = %+v", f)
+	}
+	if g := ofType(h.auditLog(), "gate1.rca"); len(g) != 0 {
+		t.Errorf("gate1.rca = %+v, want none: the model submitted nothing", g)
+	}
+	if fin := h.auditData("investigation.finished"); len(fin) != 1 || fin[0]["exhausted"] != "tokens" {
+		t.Errorf("investigation.finished = %+v", fin)
+	}
+}
+
+func TestABudgetRunningOutDuringTheRepairKeepsTheFirstRCALabelled(t *testing.T) {
+	l := &fakeLink{}
+	model := &scriptedLLM{script: func(n int, req llm.Request) llm.Response {
+		if n == 1 {
+			return callTools("workload_state")
+		}
+		return submit(RCA{Summary: []Claim{{ID: "c1", Statement: "Uncited.", Kind: Observed}}, Confidence: Confidence{Level: "high"}})
+	}}
+	h := startRCA(t, model, l, Budget{Steps: 2, Tokens: 100_000, Time: time.Minute})
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+
+	body := h.rcaComment("1")
+	for _, want := range []string{
+		"**Incomplete:** the investigation stopped before the model repaired its RCA: step budget of 2 ran out. Its first RCA is shown.",
+		"**Confidence:** low (capped from \"high\": the RCA fails Gate 1 after 1 attempt)",
+		"⚠ not based on source evidence: cites nothing",
+		"The investigation stopped before the model repaired its RCA: step budget of 2 ran out.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("RCA lacks %q:\n%s", want, body)
+		}
+	}
+	if f := h.auditData("rca.final"); len(f) != 1 || f[0]["from"] != "model" || f[0]["exhausted"] != "steps" || f[0]["attempts"] != float64(1) {
+		t.Errorf("rca.final = %+v", f)
+	}
+}
+
+func TestEveryRCASectionHasAFixedPlaceAndNoneFoundIsExplicit(t *testing.T) {
+	l := &fakeLink{}
+	model := &scriptedLLM{script: func(n int, req llm.Request) llm.Response {
+		if n == 1 {
+			return callTools("workload_state")
+		}
+		ref := refsIn(t, req)["workload_state"]
+		return submit(RCA{
+			Summary:      []Claim{{ID: "c1", Statement: "orders crash-loops.", Kind: Observed, Cites: []string{ref}}},
+			IntroducedBy: IntroducedBy{Type: NoneFound, Claims: []Claim{{ID: "c2", Statement: "The rollout history shows no recent change.", Kind: Observed, Cites: []string{ref}}}},
+			Confidence:   Confidence{Level: "low"},
+			Gaps:         []Claim{{ID: "c3", Statement: "Logs were not read.", Kind: Observed}},
+		})
+	}}
+	h := startRCA(t, model, l, testBudget)
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+
+	body := h.rcaComment("1")
+	if !strings.Contains(body, "### Introduced by\n\n**None found** (`none_found`): no change was found that introduced this.\n\n- **c2**") {
+		t.Errorf("none_found is not shown explicitly:\n%s", body)
+	}
+	last := -1
+	for _, heading := range []string{"**Confidence:** low", "### Summary", "### Started at\n\n_Not known._", "### Introduced by", "### Impact\n\n_No claims._",
+		"### Confidence", "### Evidence ledger", "**Affected**", "**Checked and healthy**", "**Changed for another reason**", "**Not checked**",
+		"### Gaps\n\n- **c3** (observed): Logs were not read. · cites nothing\n", "### Evidence queries", "Model `openrouter/free`"} {
+		i := strings.Index(body, heading)
+		if i <= last {
+			t.Fatalf("%q is missing or out of place:\n%s", heading, body)
+		}
+		last = i
+	}
+	if strings.Contains(body, "not based on source evidence") {
+		t.Errorf("an uncited gap was labelled:\n%s", body)
+	}
+}
+
+func TestAChangeOnAnotherTargetLeavesTheIncidentsTargetAlone(t *testing.T) {
+	l := &fakeLink{}
+	model := &scriptedLLM{script: func(n int, req llm.Request) llm.Response {
+		if n%2 == 1 {
+			return callTools("workload_state")
+		}
+		ref := refsIn(t, req)["workload_state"]
+		return submit(RCA{
+			Summary: []Claim{{ID: "c1", Statement: "orders fails calling inventory, rolled out just before.", Kind: Observed, Cites: []string{ref}}},
+			IntroducedBy: IntroducedBy{Type: RolloutRevision, Ref: "inventory-5f7c9", Target: &ChangeTarget{Namespace: "demo", Kind: "Deployment", Name: "inventory"},
+				Claims: []Claim{{ID: "c2", Statement: "inventory's new revision dropped the /stock endpoint.", Kind: Inferred, Cites: []string{"c1"}}}},
+			Confidence: Confidence{Level: "medium"},
+		})
+	}}
+	h := startRCA(t, model, l, testBudget)
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+
+	body := h.rcaComment("1")
+	if !strings.Contains(body, "rollout_revision `inventory-5f7c9` on `demo/Deployment/inventory`, another Target than this Incident's (`prod/demo/Deployment/orders`)") {
+		t.Errorf("the change on inventory is not shown:\n%s", body)
+	}
+	if strings.Contains(body, "not based on source evidence") || !strings.Contains(body, "**Confidence:** medium") {
+		t.Errorf("an RCA naming another Target failed Gate 1:\n%s", body)
+	}
+	// The Incident is still about orders: another Alert on orders joins it.
+	h.send(tokenProd, alert("KubeDeploymentReplicasMismatch", "bbb", orders))
+	h.cp.Wait()
+	if len(h.tickets.created) != 1 || !strings.Contains(h.tickets.created[0].title, "prod/demo/Deployment/orders") {
+		t.Errorf("tickets %+v, want the one orders ticket", h.tickets.created)
+	}
+	for _, c := range l.calls {
+		if c.Target.Name != "orders" {
+			t.Errorf("query read %s, want the Incident's Target", c.Target)
+		}
 	}
 }
