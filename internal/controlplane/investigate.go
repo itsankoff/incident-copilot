@@ -98,7 +98,7 @@ var submitSpec = llm.ToolSpec{
 //go:embed prompts/rca-v3.txt
 var systemPrompt string
 
-// repairPrompt goes back to the model with the findings when its first RCA
+// repairPrompt goes back to the model with the failures when its first RCA
 // fails Gate 1.
 //
 //go:embed prompts/rca-v3-repair.txt
@@ -211,7 +211,7 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 			return nil
 		},
 		// Gate 1 runs on every RCA. The first that fails goes back to the
-		// model once with the findings (ADR 0003 D4); the second stands.
+		// model once with the failures (ADR 0003 D4); the second stands.
 		check: func(ledger []ledgerEntry) (string, error) {
 			inv.attempts++
 			inv.failures = gate1(inv.rca, ledger)
@@ -528,7 +528,7 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 			}
 		}
 	}
-	section := func(title string) { fmt.Fprintf(&b, "\n### %s\n\n", title) }
+	heading := func(title string) { fmt.Fprintf(&b, "\n### %s\n\n", title) }
 
 	switch {
 	case inv.rca == nil:
@@ -551,16 +551,16 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 		b.WriteString("\n")
 	}
 
-	section("Summary")
+	heading("Summary")
 	claims(r.Summary)
-	section("Started at")
+	heading("Started at")
 	if r.StartedAt.At == "" {
 		b.WriteString("_Not known._\n\n")
 	} else {
 		fmt.Fprintf(&b, "%s\n\n", r.StartedAt.At)
 	}
 	claims(r.StartedAt.Claims)
-	section("Introduced by")
+	heading("Introduced by")
 	switch ib := r.IntroducedBy; ib.Type {
 	case "":
 		b.WriteString("_Not determined._\n\n")
@@ -574,11 +574,11 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 		b.WriteString("\n\n")
 	}
 	claims(r.IntroducedBy.Claims)
-	section("Impact")
+	heading("Impact")
 	claims(r.Impact)
-	section("Confidence")
+	heading("Confidence")
 	claims(r.Confidence.Claims)
-	section("Evidence ledger")
+	heading("Evidence ledger")
 	for _, part := range []struct {
 		title string
 		cs    []Claim
@@ -592,10 +592,10 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 		claims(part.cs)
 		b.WriteString("\n")
 	}
-	section("Gaps")
+	heading("Gaps")
 	claims(r.Gaps)
 
-	section("Evidence queries")
+	heading("Evidence queries")
 	if len(inv.ledger) == 0 {
 		b.WriteString("_No Evidence queries._\n")
 	}

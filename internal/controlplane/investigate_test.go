@@ -636,3 +636,30 @@ func TestAChangeOnAnotherTargetLeavesTheIncidentsTargetAlone(t *testing.T) {
 		}
 	}
 }
+
+// slowLLM asks for workload_state, then answers only when its request is
+// cancelled.
+type slowLLM struct{ n int }
+
+func (s *slowLLM) Complete(ctx context.Context, _ llm.Request) (llm.Response, error) {
+	s.n++
+	if s.n == 1 {
+		return callTools("workload_state"), nil
+	}
+	<-ctx.Done()
+	return llm.Response{}, ctx.Err()
+}
+
+func TestTheTimeBudgetRunningOutStillWritesAnRCAWithTheGap(t *testing.T) {
+	h := startRCA(t, &slowLLM{}, &fakeLink{}, Budget{Steps: 10, Tokens: 100_000, Time: 200 * time.Millisecond})
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+
+	body := h.rcaComment("1")
+	_, gaps, _ := strings.Cut(body, "### Gaps")
+	if !strings.Contains(gaps, "time budget of 200ms ran out") || !strings.Contains(body, "**Incomplete:**") {
+		t.Errorf("gaps do not name the exhaustion:\n%s", body)
+	}
+	if f := h.auditData("rca.final"); len(f) != 1 || f[0]["exhausted"] != "time" || f[0]["confidence"] != "low" {
+		t.Errorf("rca.final = %+v", f)
+	}
+}
