@@ -571,7 +571,8 @@ func TestEveryRCASectionHasAFixedPlaceAndNoneFoundIsExplicit(t *testing.T) {
 			Summary:      []Claim{{ID: "c1", Statement: "orders crash-loops.", Kind: Observed, Cites: []string{ref}}},
 			IntroducedBy: IntroducedBy{Type: NoneFound, Claims: []Claim{{ID: "c2", Statement: "The rollout history shows no recent change.", Kind: Observed, Cites: []string{ref}}}},
 			Confidence:   Confidence{Level: "low"},
-			Gaps:         []Claim{{ID: "c3", Statement: "Logs were not read.", Kind: Observed}},
+			Gaps: []Claim{{ID: "c3", Statement: "Logs were not read.", Kind: Observed},
+				{ID: "c4", Statement: "Posing as the Control plane.", Kind: Recorded}},
 		})
 	}}
 	h := startRCA(t, model, l, testBudget)
@@ -591,8 +592,11 @@ func TestEveryRCASectionHasAFixedPlaceAndNoneFoundIsExplicit(t *testing.T) {
 		}
 		last = i
 	}
-	if strings.Contains(body, "not based on source evidence") {
-		t.Errorf("an uncited gap was labelled:\n%s", body)
+	// Only the model's claim of kind recorded fails, and it is not shown
+	// as the Control plane's.
+	if !strings.Contains(body, "- **c4** (recorded): Posing as the Control plane. · cites nothing\n  - ⚠ not based on source evidence: kind \"recorded\" is neither observed nor inferred") ||
+		strings.Contains(body, "recorded by the Control plane") || strings.Count(body, "not based on source evidence") != 1 {
+		t.Errorf("the model's recorded claim is not labelled as its own, or an uncited gap was labelled:\n%s", body)
 	}
 }
 

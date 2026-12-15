@@ -87,7 +87,7 @@ MCP servers are always called through incident-copilot's own client, behind read
 | **Evidence ledger** | What is affected, what was checked and is healthy, what changed for another reason, and what was not checked |
 | **Gaps** | Sources that were unavailable |
 
-Every field is made of claims that cite the tool calls behind them. A claim with no evidence is labelled as such, and it caps the confidence at `low`. Ticketing is behind an adapter interface. Production uses **GitHub Issues**, and **ServiceNow** is planned ([#68](https://github.com/itsankoff/incident-copilot/issues/68)).
+Every field is made of claims that cite the tool calls behind them. A claim with no evidence is labelled as such, and it caps the confidence at `low`; only a claim that says what was not checked or is not known may cite nothing. Ticketing is behind an adapter interface. Production uses **GitHub Issues**, and **ServiceNow** is planned ([#68](https://github.com/itsankoff/incident-copilot/issues/68)).
 
 ## Trust model
 

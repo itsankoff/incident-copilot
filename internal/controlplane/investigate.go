@@ -495,11 +495,18 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 	for _, e := range inv.ledger {
 		tools[e.Ref.CallID] = e.Tool
 	}
+	// The Control plane's own Claim is the gap withStop added; a model's
+	// Claim of kind recorded is never shown as the Control plane's.
+	ours := map[*Claim]bool{}
+	if !inv.submitted {
+		ours[&r.Gaps[len(r.Gaps)-1]] = true
+	}
 	claims := func(cs []Claim) {
 		if len(cs) == 0 {
 			b.WriteString("_No claims._\n")
 		}
-		for _, c := range cs {
+		for i := range cs {
+			c := cs[i]
 			var cites []string
 			for _, id := range c.Cites {
 				if t, ok := tools[id]; ok && c.Kind == Observed {
@@ -510,7 +517,7 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 			}
 			cited := "cites nothing"
 			switch {
-			case c.Kind == Recorded:
+			case ours[&cs[i]]:
 				cited = "recorded by the Control plane"
 			case len(cites) > 0:
 				cited = "cites " + strings.Join(cites, ", ")

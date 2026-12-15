@@ -10,7 +10,7 @@ Three scenarios are covered by seam tests only and are never run live, because a
 - an RCA that fails twice;
 - an `introduced_by` naming a change on another Target, such as `inventory`. The Evidence tools read only the Incident's Target, so no demo fault leads the model there.
 
-See `internal/controlplane/investigate_test.go` and `rca_test.go`. Step 4 shows how to check a repair when a real model happens to need one. When the PR for #50 was opened, none of these steps had run live: the shared demo clusters were out of use that night. The no-mistakes pipeline's own validation does not run this path either: it does not use these credentials and stays off the shared clusters.
+See `internal/controlplane/investigate_test.go` and `rca_test.go`. Step 3 shows how to check a repair when a real model happens to need one. When the PR for #50 was opened, none of these steps had run live: the shared demo clusters were out of use that night. The no-mistakes pipeline's own validation does not run this path either: it does not use these credentials and stays off the shared clusters.
 
 ## Before you start
 
@@ -18,7 +18,7 @@ See `internal/controlplane/investigate_test.go` and `rca_test.go`. Step 4 shows 
 - `.env.demo` sets `IC_GITHUB_REPO`, `IC_GITHUB_TOKEN`, and `OPENROUTER_API_KEY`, so tickets are real GitHub issues and the RCA uses a real model.
 - `jq` and `gh` are installed. Run every command from the repository root, in bash, in one shell.
 
-Steps 3 and 5 each need a Target with no Incident: `orders`, then `inventory`. An Incident keeps its Target until it closes, so on clusters that have been used before, reset the Control plane's state in step 1. That deletes its Incidents and audit log.
+Steps 2 and 4 each need a Target with no Incident: `orders`, then `inventory`. An Incident keeps its Target until it closes, so on clusters that have been used before, reset the Control plane's state in step 1. That deletes its Incidents and audit log.
 
 ## 1. Deploy, and reset the Control plane's state if needed
 
@@ -54,20 +54,15 @@ rca() { # INCIDENT: the RCA comment on that Incident's ticket
 }
 ```
 
-## 2. The model is offered the full schema
-
-```sh
-audit | jq -r 'select(.type == "investigation.started") | .data.promptVersion' | tail -1
-# expect rca-v3, once step 3 has started an investigation
-```
-
-## 3. A real fault gets an RCA with every section in its fixed place
+## 2. A real fault gets an RCA with every section in its fixed place
 
 ```sh
 make fault F=crash-loop
 # PodCrashLooping fires within about 3 minutes and opens Incident 1 on orders. The RCA follows
 # within a few minutes.
 sleep 240
+audit | jq -r 'select(.type == "investigation.started") | .data.promptVersion' | head -1
+# expect rca-v3: the model is offered the full schema
 audit | jq -c 'select(.incident == 1) | [.seq, .type, (.data.attempt // .data.from // .data.kind // "")]'
 # expect, in order: triage.decision; ticket.created; investigation.started; llm.* and evidence.query;
 # gate1.rca 1 (and gate1.rca 2 after a repair); rca.final model; investigation.finished; ticket.commented rca
@@ -99,7 +94,7 @@ audit | jq -c 'select(.incident == 1 and .type == "rca.final") | .data | {from, 
 # expect from "model", attempts 1 or 2, and the confidence the ticket shows
 ```
 
-## 4. A repair, when the model needs one
+## 3. A repair, when the model needs one
 
 A free model often cites a call id that failed, or leaves a Claim uncited. When it does, the first attempt goes back to it:
 
@@ -107,20 +102,18 @@ A free model often cites a call id that failed, or leaves a Claim uncited. When 
 audit | jq -c 'select(.type == "gate1.rca") | [.incident, .data.attempt, .data.passed, .data.repair, (.data.failures | length)]'
 ```
 
-For an Incident with a line `[n, 1, false, true, k]`:
-
-- the next `llm.request` for that Incident ends with a tool message naming the `k` Gate 1 findings;
-- a line `[n, 2, ...]` follows. If it passed, the ticket shows the second RCA with no `not based on source evidence` label. If it failed, the ticket labels each failing Claim `⚠ not based on source evidence: <reason>`, and the confidence line says `low (capped from "<level>": the RCA fails Gate 1 after 2 attempts)`.
+For an Incident with a line `[n, 1, false, true, k]`, the model was sent the `k` Gate 1 findings of its first RCA, and a line `[n, 2, ...]` follows. If it passed, the ticket shows the second RCA with no `not based on source evidence` label. If it failed, the ticket labels each failing Claim `⚠ not based on source evidence: <reason>`, and the confidence line says `low (capped from "<level>": the RCA fails Gate 1 after 2 attempts)`.
 
 ```sh
 N=1   # an Incident with a repair
-audit | jq -c --argjson i "$N" 'select(.incident == $i and .type == "llm.request") | .data.messages[-1].content' | tail -1
+audit | jq -c --argjson i "$N" 'select(.incident == $i and .type == "gate1.rca") | [.data.attempt, .data.failures]'
+# the audit log keeps tool messages as digests, so the findings sent back are read here
 rca "$N" | grep -E 'not based on source evidence|^\*\*Confidence'
 ```
 
 If no Incident had a repair, this step is not run: say so in the PR or report.
 
-## 5. A budget that runs out still writes an RCA
+## 4. A budget that runs out still writes an RCA
 
 Lower the token budget so the next investigation runs out after a step or two, then fire an Alert on another Target:
 
@@ -135,8 +128,8 @@ audit | jq -c --argjson i "$N" 'select(.incident == $i and (.type == "rca.final"
 # stopped "token budget of 3000 ran out"
 rca "$N" | sed -n '/^### Gaps/,/^### Evidence queries/p'
 # expect a claim: **stopped** (recorded): The investigation stopped before ...: token budget of 3000 ran out.
-rca "$N" | head -3
-# expect **Incomplete:** ... and **Confidence:** low
+rca "$N" | head -6
+# expect **Incomplete:** ... and **Confidence:** low (no RCA from the model)
 ```
 
 If the model submitted an RCA before the budget ran out, raise the pressure (`IC_RCA_MAX_TOKENS=1500`) and fire another Alert on a Target with no Incident.
