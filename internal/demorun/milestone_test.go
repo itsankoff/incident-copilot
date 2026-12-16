@@ -50,6 +50,14 @@ func TestMilestoneRendersEachContractLine(t *testing.T) {
 			"step 5: the LLM submitted its RCA",
 		},
 		{
+			`{"time":"2026-11-11T13:10:58Z","level":"INFO","msg":"rca.repair","incident":3,"failures":2}`,
+			"Gate 1 sent the RCA back to the LLM for repair (failures: 2)",
+		},
+		{
+			`{"time":"2026-11-11T13:10:58Z","level":"INFO","msg":"investigation.step","incident":3,"step":5,"tool":"submit_rca","ok":false}`,
+			"step 5: the LLM sent an RCA that was not accepted",
+		},
+		{
 			`{"time":"2026-11-11T10:00:40Z","level":"INFO","msg":"investigation.finished","incident":3,"confidence":"medium","steps":4,"duration":"38.5s"}`,
 			"Investigation finished: confidence medium after 4 steps in 38.5s",
 		},

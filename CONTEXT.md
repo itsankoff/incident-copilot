@@ -67,7 +67,7 @@ The reference an Evidence query's answer carries, naming that call and what it r
 _Avoid_: citation, link, source
 
 **Claim**:
-One statement in an RCA, either observed, citing the Evidence refs it rests on, or inferred, citing the other Claims it follows from; a Claim with no citation is shown as not based on evidence.
+One statement in an RCA, either observed, citing the Evidence refs it rests on, or inferred, citing the other Claims it follows from; a Claim with no citation is shown as not based on evidence, unless it only says what was not checked or is not known. The Control plane records Claims of its own, such as a budget running out, which cite nothing.
 _Avoid_: finding, fact, conclusion
 
 **Sensor relay**:

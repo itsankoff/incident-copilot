@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -77,18 +78,27 @@ type stepFailure struct {
 // gate1Advice is Gate 1 for Advice (ADR 0003 D4): each step names an Executor
 // offered for this Incident and an Action it offers, its args pass the
 // Action's schema, its target is the Incident's Target, it cites RCA claims
-// or this Incident's Evidence, and each argument cites the Evidence its value
-// comes from. offered holds only the Executor of the Incident's Location.
+// that pass Gate 1 and rest on Evidence, or this Incident's Evidence, and each
+// argument cites the Evidence its value comes from. offered holds only the
+// Executor of the Incident's Location.
 func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Declaration, rca *RCA, ledger []ledgerEntry) []stepFailure {
-	claims := map[string]bool{}
-	if rca != nil {
-		for _, c := range append(slices.Clone(rca.Summary), rca.Confidence.Claims...) {
-			claims[c.ID] = true
-		}
-	}
 	queries := map[string]bool{} // callId → succeeded
 	for _, e := range ledger {
 		queries[e.Ref.CallID] = e.OK
+	}
+	claims := map[string]bool{} // RCA claim ids a step may cite
+	inRCA := map[string]bool{}  // every RCA claim id
+	if rca != nil {
+		for _, c := range rca.claims() {
+			inRCA[c.ID] = true
+		}
+		failed := map[string]bool{}
+		for _, f := range gate1(rca, ledger) {
+			if f.of != "" {
+				failed[f.Claim] = true
+			}
+		}
+		claims = rca.grounded(queries, failed)
 	}
 
 	var out []stepFailure
@@ -124,10 +134,12 @@ func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Decl
 			fail("cites nothing")
 		}
 		for _, id := range s.Cites {
-			if !claims[id] {
-				if p := queryProblem(queries, id, "neither a claim of the RCA nor an Evidence query of this Incident"); p != "" {
-					fail("cites %s, %s", id, p)
-				}
+			switch p := queryProblem(queries, id, "neither a claim of the RCA nor an Evidence query of this Incident"); {
+			case claims[id] || p == "":
+			case inRCA[id]:
+				fail("cites %s, an RCA claim that fails Gate 1 or does not rest on Evidence", id)
+			default:
+				fail("cites %s, %s", id, p)
 			}
 		}
 
@@ -437,7 +449,7 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 	if len(failures) > 0 {
 		b.WriteString("**Not offered for approval:** the Advice fails Gate 1 (below). What happens to such Advice is not decided yet.\n\n")
 	}
-	reason := adv.Reason
+	reason := oneLine(adv.Reason)
 	if reason == "" {
 		reason = "_no reason given_"
 	}
@@ -454,6 +466,7 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 	cite := func(ids []string) string {
 		var out []string
 		for _, id := range ids {
+			id = oneLine(id)
 			if t, ok := tools[id]; ok {
 				out = append(out, fmt.Sprintf("`%s` (%s)", id, t))
 			} else {
@@ -467,12 +480,14 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 	}
 	failed := map[int][]string{}
 	for _, f := range failures {
-		failed[f.Step] = append(failed[f.Step], f.Reason)
+		failed[f.Step] = append(failed[f.Step], oneLine(f.Reason))
 	}
 	if len(adv.Steps) > 0 && d.Level > L0 {
 		b.WriteString("\n### Steps\n\n")
 		for i, s := range adv.Steps {
-			args := string(s.Args)
+			var compact bytes.Buffer
+			_ = json.Compact(&compact, s.Args) // decoded from JSON, or absent
+			args := compact.String()
 			if args == "" {
 				args = "{}"
 			}
@@ -480,9 +495,9 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 			if s.Target != nil {
 				target = "`" + s.Target.String() + "`"
 			}
-			fmt.Fprintf(&b, "%d. `%s` on %s by Executor `%s` · args `%s` · cites %s\n", i+1, s.Action, target, s.Executor, args, cite(s.Cites))
+			fmt.Fprintf(&b, "%d. `%s` on %s by Executor `%s` · args `%s` · cites %s\n", i+1, oneLine(s.Action), target, oneLine(s.Executor), args, cite(s.Cites))
 			for _, name := range sortedKeys(s.ArgCites) {
-				fmt.Fprintf(&b, "   - %s from %s\n", name, cite(s.ArgCites[name]))
+				fmt.Fprintf(&b, "   - %s from %s\n", oneLine(name), cite(s.ArgCites[name]))
 			}
 			for _, r := range failed[i+1] {
 				fmt.Fprintf(&b, "   - ⚠ fails Gate 1: %s\n", r)

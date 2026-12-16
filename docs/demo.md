@@ -126,7 +126,7 @@ This run was recorded before L1 Advice ([#56](https://github.com/itsankoff/incid
 
 Then the runner prints the ticket's URL and the RCA, and offers to clean up.
 
-The Control plane and the Sensor log each milestone as one JSON line at info level, with `msg` set to the matching audit event type and an `incident` field. To follow them without the runner:
+The Control plane and the Sensor log each milestone as one JSON line at info level, with `msg` set to the matching audit event type (`rca.repair` follows a `gate1.rca` event) and an `incident` field. To follow them without the runner:
 
 ```sh
 kubectl --context kind-ic-control-plane -n incident-copilot logs -f deploy/control-plane -c control-plane | jq -c 'select(.incident) | {msg, incident}'

@@ -81,11 +81,11 @@ Wait about a minute, then save the run's part of the audit log:
 audit | jq -c --argjson s "$SEQ" 'select(.seq > $s)' > "$RUN/audit.jsonl"
 jq -c '[.seq, .type, .incident, (.data.kind // .data.outcome // .data.ref // "")]' "$RUN/audit.jsonl"
 # expect signal.received, triage.decision open, ticket.created, investigation.started, then llm.request and
-# llm.response pairs with two evidence.query ok, then gate1.rca, investigation.finished, and ticket.commented rca.
+# llm.response pairs with two evidence.query ok, then gate1.rca (twice after a repair), rca.final, investigation.finished, and ticket.commented rca.
 # If ticket.commented rca is missing, wait and save again.
 ```
 
-With `openrouter/free`, a step may be answered by a model that writes malformed tool-call arguments, and some providers then refuse the next request. The RCA comment then says **No RCA** and the audit log has an `llm.error`. The redaction checks below still hold. To see a full RCA, run the test again.
+With `openrouter/free`, a step may be answered by a model that writes malformed tool-call arguments, and some providers then refuse the next request. The RCA comment then says **Incomplete:**, with the failed request in its gaps, and the audit log has an `llm.error`. The redaction checks below still hold. To see a full RCA, run the test again.
 
 ## 4. No secret reached the audit log
 
@@ -118,7 +118,7 @@ jq -r 'select(.type == "llm.request") | .data.messages[1].content' "$RUN/audit.j
 # expect the brief: the Target, and each Signal's name, severity, startsAt, source, and link, with no
 # annotation and the link ending in X-Amz-Signature=[REDACTED]
 jq -r 'select(.type == "investigation.started") | .data.promptVersion' "$RUN/audit.jsonl"
-# expect rca-v2, whose system prompt describes the <untrusted-data> frame
+# expect rca-v3, whose system prompt describes the <untrusted-data> frame
 ```
 
 The model's tool results are recorded only as digests, so the frame itself is checked by `TestToolOutputReachesTheLLMOnlyInsideTheUntrustedFrame` in step 1. Any claim in the RCA about the Event should mention redacted values, not the secrets.

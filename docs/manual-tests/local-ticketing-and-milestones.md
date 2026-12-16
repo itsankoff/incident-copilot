@@ -88,7 +88,7 @@ Expect these lines, in this order, all with the same `incident`:
 
 Later steps of the [Incident lifecycle](incident-lifecycle.md) log the same way: `triage.decision` with `decision` `end`, `resolve`, `reopen` or `close` (and its `reason`), `ticket.commented` with that `kind`, and `ticket.closed` when incident-copilot closes the ticket. An investigation stopped by a close logs `investigation.cancelled` with its `reason` instead of `rca.posted`.
 
-`investigation.step` and `remediation.step` repeat once per LLM step and once per tool call. Every other line appears once. Nothing in the log holds `MANUAL-TEST-ANNOTATION`, Evidence data, or the model's text:
+`investigation.step` and `remediation.step` repeat once per LLM step and once per tool call. An RCA that fails Gate 1 the first time also logs `rca.repair` with its number of `failures`, followed by more `investigation.step` lines. Every other line appears once. Nothing in the log holds `MANUAL-TEST-ANNOTATION`, Evidence data, or the model's text:
 
 ```sh
 icp logs deploy/control-plane -c control-plane | grep -c MANUAL-TEST-ANNOTATION   # expect 0

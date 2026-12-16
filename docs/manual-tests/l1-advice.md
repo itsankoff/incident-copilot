@@ -78,7 +78,7 @@ make fault F=crash-loop
 sleep 240
 audit | jq -c 'select(.incident == 1) | [.seq, .type, (.data.reason // .data.kind // .data.passed // .data.level // "")]'
 # expect, in order: triage.decision open; ticket.created; investigation.started; llm.* and
-# evidence.query; gate1.rca; investigation.finished; ticket.commented rca; remediation.started;
+# evidence.query; gate1.rca (twice after a repair); rca.final; investigation.finished; ticket.commented rca; remediation.started;
 # llm.* and evidence.query; remediation.finished; gate1.advice; advice.decided L1; ticket.commented advice
 advice 1
 ```

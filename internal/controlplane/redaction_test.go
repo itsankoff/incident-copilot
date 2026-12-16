@@ -63,7 +63,20 @@ func (r *recordingLLM) Complete(_ context.Context, req llm.Request) (llm.Respons
 		}
 		return resp, nil
 	}
-	return submit(RCA{Confidence: Confidence{Level: "low"}}), nil
+	// The RCA cites the first tool result, workload_state's, which every
+	// test here answers, so it passes Gate 1 with no repair.
+	var res struct {
+		Ref evidence.Ref `json:"ref"`
+	}
+	for _, m := range req.Messages {
+		if m.Role == llm.Tool {
+			first, _, _ := strings.Cut(m.Content, "\n")
+			_ = json.Unmarshal([]byte(first), &res)
+			break
+		}
+	}
+	return submit(RCA{Summary: []Claim{{ID: "c1", Statement: "Read.", Kind: Observed, Cites: []string{res.Ref.CallID}}},
+		Confidence: Confidence{Level: "low"}}), nil
 }
 
 // annotated is an Alert on orders whose annotations hold text.
