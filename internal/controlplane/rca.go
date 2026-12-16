@@ -141,8 +141,9 @@ func claimKey(c Claim) string { return fmt.Sprintf("%q", []any{c.ID, c.Statement
 
 // grounded is the ids of r's Claims that rest on Evidence: an observed Claim
 // citing a successful query, or an inferred Claim that leads to one. ok says
-// which of this Incident's queries succeeded.
-func (r *RCA) grounded(ok map[string]bool) map[string]bool {
+// which of this Incident's queries succeeded. The ids in bad neither count nor
+// carry others.
+func (r *RCA) grounded(ok, bad map[string]bool) map[string]bool {
 	out := map[string]bool{}
 	for grew := true; grew; {
 		grew = false
@@ -154,7 +155,7 @@ func (r *RCA) grounded(ok map[string]bool) map[string]bool {
 			case Inferred:
 				rests = out
 			}
-			if c.ID != "" && !out[c.ID] && slices.ContainsFunc(c.Cites, func(id string) bool { return rests[id] }) {
+			if c.ID != "" && !bad[c.ID] && !out[c.ID] && slices.ContainsFunc(c.Cites, func(id string) bool { return rests[id] }) {
 				out[c.ID], grew = true, true
 			}
 		}
@@ -181,7 +182,7 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 		}
 	}
 
-	grounded := r.grounded(ok)
+	grounded := r.grounded(ok, nil)
 
 	var out []gateFailure
 	fail := func(c Claim, format string, args ...any) {

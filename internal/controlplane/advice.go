@@ -78,8 +78,8 @@ type stepFailure struct {
 // gate1Advice is Gate 1 for Advice (ADR 0003 D4): each step names an Executor
 // offered for this Incident and an Action it offers, its args pass the
 // Action's schema, its target is the Incident's Target, it cites RCA claims
-// or this Incident's Evidence, and each argument cites the Evidence its value
-// comes from. offered holds only the Executor of the Incident's Location.
+// that pass Gate 1 and rest on Evidence, or this Incident's Evidence, and each
+// argument cites the Evidence its value comes from. offered holds only the Executor of the Incident's Location.
 func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Declaration, rca *RCA, ledger []ledgerEntry) []stepFailure {
 	queries := map[string]bool{} // callId → succeeded
 	for _, e := range ledger {
@@ -87,7 +87,13 @@ func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Decl
 	}
 	claims := map[string]bool{}
 	if rca != nil {
-		claims = rca.grounded(queries)
+		failed := map[string]bool{}
+		for _, f := range gate1(rca, ledger) {
+			if f.of != "" {
+				failed[f.Claim] = true
+			}
+		}
+		claims = rca.grounded(queries, failed)
 	}
 
 	var out []stepFailure

@@ -38,7 +38,12 @@ func TestGate1ChecksEveryStepOfTheAdvice(t *testing.T) {
 	inc := triage.Incident{ID: 1, Target: &target}
 	offered := map[string][]action.Declaration{"prod": {rollback}}
 	rca := &RCA{Summary: []Claim{{ID: "c1", Kind: Observed, Cites: []string{"ok-ref"}}},
-		Gaps: []Claim{{ID: "g1", Kind: Observed}, {ID: "stopped", Kind: Recorded}}}
+		Impact: []Claim{
+			{ID: "m1", Kind: Observed, Cites: []string{"ok-ref", "elsewhere"}},
+			{ID: "m2", Kind: Inferred, Cites: []string{"m1"}},
+			{ID: "m3", Kind: Observed, Cites: []string{"ok-ref"}},
+		},
+		Gaps: []Claim{{ID: "g1", Kind: Observed}, {ID: "m3", Kind: Observed}, {ID: "stopped", Kind: Recorded}}}
 	ledger := []ledgerEntry{{Ref: evidence.Ref{CallID: "ok-ref"}, OK: true}, {Ref: evidence.Ref{CallID: "failed-ref"}, OK: false}}
 	good := func() Step {
 		return Step{Executor: "prod", Action: "rollback_deployment", Target: &target, Args: json.RawMessage(`{"revision":3}`),
@@ -64,6 +69,9 @@ func TestGate1ChecksEveryStepOfTheAdvice(t *testing.T) {
 		{"unknown citation", func(s *Step) { s.Cites = []string{"c9"} }, nil, "cites c9, which is neither a claim of the RCA nor an Evidence query of this Incident"},
 		{"citation of an uncited gap", func(s *Step) { s.Cites = []string{"g1"} }, nil, "cites g1, which is neither a claim"},
 		{"citation of the Control plane's claim", func(s *Step) { s.Cites = []string{"stopped"} }, nil, "cites stopped, which is neither a claim"},
+		{"citation of a claim that fails Gate 1", func(s *Step) { s.Cites = []string{"m1"} }, nil, "cites m1, which is neither a claim"},
+		{"citation of a claim resting only on one that fails", func(s *Step) { s.Cites = []string{"m2"} }, nil, "cites m2, which is neither a claim"},
+		{"citation of an id an uncited claim reuses", func(s *Step) { s.Cites = []string{"m3"} }, nil, "cites m3, which is neither a claim"},
 		{"citation of a failed query", func(s *Step) { s.Cites = []string{"failed-ref"} }, nil, "cites failed-ref, whose Evidence query failed"},
 		{"uncited revision", func(s *Step) { s.ArgCites = nil }, nil, `argument "revision" cites no evidence`},
 		{"revision cites a claim", func(s *Step) { s.ArgCites = map[string][]string{"revision": {"c1"}} }, nil, `argument "revision" cites c1, which is not an Evidence query of this Incident`},

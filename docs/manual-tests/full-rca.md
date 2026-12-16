@@ -126,7 +126,7 @@ N=$(audit | jq -r 'select(.type == "investigation.started") | .incident' | tail 
 audit | jq -c --argjson i "$N" 'select(.incident == $i and (.type == "rca.final" or .type == "investigation.finished")) | .data | {from, exhausted, stopped, confidence}'
 # expect rca.final with exhausted "tokens", and investigation.finished with stopped
 # "token budget of 3000 ran out"
-audit | jq -c --argjson i "$N" 'select(.incident == $i and .type == "llm.request") | .data.tools' | tail -1
+audit | jq -c --argjson i "$N" 'select(.incident == $i and .type == "llm.request" and .data.promptVersion == "rca-v3") | .data.tools' | tail -1
 # expect ["submit_rca"] if the model reached its last turn
 rca "$N" | sed -n '/^### Gaps/,/^### Evidence queries/p'
 # expect a claim: **stopped** (recorded): The investigation stopped ...: token budget of 3000 ran out.
