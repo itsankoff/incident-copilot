@@ -106,11 +106,19 @@ func TestGate1ChecksEveryFieldAndClaimOfTheRCA(t *testing.T) {
 		{"inferred from an uncited gap", func(r *RCA) {
 			r.Gaps = []Claim{uncited}
 			r.Impact = []Claim{{ID: "c1", Statement: "Down.", Kind: Inferred, Cites: []string{"u1"}}}
-		}, "follows from no claim read from Evidence"},
+		}, "follows from no passing claim read from Evidence"},
 		{"inferred in a circle", func(r *RCA) {
 			r.Impact = []Claim{{ID: "c1", Statement: "A.", Kind: Inferred, Cites: []string{"c2"}}, {ID: "c2", Statement: "B.", Kind: Inferred, Cites: []string{"c1"}}}
-		}, "follows from no claim read from Evidence"},
+		}, "follows from no passing claim read from Evidence"},
 		{"an uncited claim under a reused id", func(r *RCA) { r.Impact = []Claim{{ID: "s1", Statement: "Other.", Kind: Observed}} }, "cites nothing"},
+		{"inferred only from a failing claim", func(r *RCA) {
+			r.Impact = []Claim{{ID: "m1", Statement: "A.", Kind: Observed, Cites: []string{"ok-ref", "failed-ref"}}, {ID: "m2", Statement: "B.", Kind: Inferred, Cites: []string{"m1"}}}
+		}, "follows from no passing claim read from Evidence"},
+		{"inferred only from a reused id", func(r *RCA) {
+			other := r.Summary[0]
+			other.Statement = "Something else."
+			r.Impact = []Claim{other}
+		}, "follows from no passing claim read from Evidence"},
 		{"an unknown kind", func(r *RCA) { r.Impact = []Claim{cites("guess", "ok-ref")} }, `kind "guess" is neither observed nor inferred`},
 		{"recorded is the Control plane's", func(r *RCA) { r.Gaps = []Claim{cites(Recorded)} }, `kind "recorded" is neither observed nor inferred`},
 		{"no id", func(r *RCA) { r.Impact = []Claim{{Statement: "Anonymous.", Kind: Observed, Cites: []string{"ok-ref"}}} }, "has no id"},

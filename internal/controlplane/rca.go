@@ -165,8 +165,9 @@ func (r *RCA) grounded(ok, bad map[string]bool) map[string]bool {
 
 // gate1 is Gate 1 on an RCA (ADR 0003 D4): every field has its required
 // shape, every cited Evidence ref is a query of this Incident that succeeded,
-// and every inferred Claim cites existing Claims and leads to Evidence. Claims
-// that say what is not known may cite nothing or a failed query. A nil RCA has nothing to check.
+// and every inferred Claim cites existing Claims and leads to Evidence through
+// Claims that pass. Claims that say what is not known may cite nothing or a
+// failed query. A nil RCA has nothing to check.
 func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 	if r == nil {
 		return nil
@@ -182,10 +183,10 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 		}
 	}
 
-	grounded := r.grounded(ok, nil)
-
 	var out []gateFailure
+	bad := map[string]bool{} // ids of the failing Claims
 	fail := func(c Claim, format string, args ...any) {
+		bad[c.ID] = true
 		out = append(out, gateFailure{c.ID, fmt.Sprintf(format, args...), claimKey(c)})
 	}
 	field := func(format string, args ...any) {
@@ -200,7 +201,6 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 				continue
 			}
 			checked[claimKey(c)] = true
-			before := len(out)
 			if first := ids[c.ID]; claimKey(first) != claimKey(c) {
 				if !reused[c.ID] {
 					reused[c.ID] = true
@@ -233,8 +233,13 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 			if c.Kind != Observed && c.Kind != Inferred {
 				fail(c, "kind %q is neither observed nor inferred", c.Kind)
 			}
-			if c.Kind == Inferred && !s.absence && !grounded[c.ID] && len(out) == before {
-				fail(c, "follows from no claim read from Evidence")
+		}
+	}
+	grounded := r.grounded(ok, bad)
+	for _, s := range r.sections() {
+		for _, c := range s.claims {
+			if c.Kind == Inferred && !s.absence && !grounded[c.ID] && !bad[c.ID] {
+				fail(c, "follows from no passing claim read from Evidence")
 			}
 		}
 	}

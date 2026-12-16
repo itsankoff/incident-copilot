@@ -85,8 +85,12 @@ func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Decl
 	for _, e := range ledger {
 		queries[e.Ref.CallID] = e.OK
 	}
-	claims := map[string]bool{}
+	claims := map[string]bool{} // RCA claim ids a step may cite
+	inRCA := map[string]bool{}  // every RCA claim id
 	if rca != nil {
+		for _, c := range rca.claims() {
+			inRCA[c.ID] = true
+		}
 		failed := map[string]bool{}
 		for _, f := range gate1(rca, ledger) {
 			if f.of != "" {
@@ -129,10 +133,12 @@ func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Decl
 			fail("cites nothing")
 		}
 		for _, id := range s.Cites {
-			if !claims[id] {
-				if p := queryProblem(queries, id, "neither a claim of the RCA nor an Evidence query of this Incident"); p != "" {
-					fail("cites %s, %s", id, p)
-				}
+			switch p := queryProblem(queries, id, "neither a claim of the RCA nor an Evidence query of this Incident"); {
+			case claims[id] || p == "":
+			case inRCA[id]:
+				fail("cites %s, an RCA claim that fails Gate 1 or does not rest on Evidence", id)
+			default:
+				fail("cites %s, %s", id, p)
 			}
 		}
 
