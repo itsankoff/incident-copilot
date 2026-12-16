@@ -102,6 +102,13 @@ func TestGate1ChecksEveryStepOfTheAdvice(t *testing.T) {
 		}
 	}
 
+	own := &RCA{Summary: []Claim{{ID: "stopped", Kind: Observed, Cites: []string{"ok-ref"}}}}
+	s := good()
+	s.Cites = []string{"stopped"}
+	if f := gate1Advice(Advice{Steps: []Step{s}}, inc, offered, withStop(own, "early", "step budget of 2 ran out"), ledger); len(f) != 0 {
+		t.Errorf("the model's claim with the stop's id: failures %+v, want none", f)
+	}
+
 	if f := gate1Advice(Advice{Reason: "Nothing offered fits."}, inc, offered, rca, ledger); len(f) != 0 {
 		t.Errorf("escalate failed Gate 1: %+v", f)
 	}

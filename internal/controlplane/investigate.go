@@ -324,7 +324,11 @@ func withStop(r *RCA, when, stopped string) *RCA {
 		out = *r
 		out.Gaps = slices.Clone(r.Gaps)
 	}
-	out.Gaps = append(out.Gaps, Claim{ID: "stopped", Kind: Recorded,
+	id := "stopped"
+	for n := 2; slices.ContainsFunc(out.claims(), func(c Claim) bool { return c.ID == id }); n++ {
+		id = fmt.Sprintf("stopped-%d", n)
+	}
+	out.Gaps = append(out.Gaps, Claim{ID: id, Kind: Recorded,
 		Statement: fmt.Sprintf("The investigation stopped %s: %s.", when, stopped)})
 	return &out
 }
