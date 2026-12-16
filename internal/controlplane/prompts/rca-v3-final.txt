@@ -1,0 +1,1 @@
+The investigation budget is ending: this is your last turn, and only submit_rca is offered. Submit your root-cause analysis now from what you have gathered, and list what you did not check in gaps.

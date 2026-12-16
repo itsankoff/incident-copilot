@@ -54,8 +54,7 @@ func TestGate1ChecksEveryFieldAndClaimOfTheRCA(t *testing.T) {
 		{"introduced_by with no type", func(r *RCA) { r.IntroducedBy.Type = "" }, `introduced_by type "" is not one of`},
 		{"introduced_by of an unknown type", func(r *RCA) { r.IntroducedBy.Type = "hunch" }, `introduced_by type "hunch" is not one of`},
 		{"introduced_by none_found", func(r *RCA) {
-			r.IntroducedBy = IntroducedBy{Type: NoneFound}
-			r.Summary = r.Summary[:1]
+			r.IntroducedBy = IntroducedBy{Type: NoneFound, Claims: r.IntroducedBy.Claims}
 		}, ""},
 		{"none_found with a ref", func(r *RCA) { r.IntroducedBy.Type = NoneFound }, "introduced_by is none_found but names a change"},
 		{"none_found with a target", func(r *RCA) {
@@ -72,6 +71,14 @@ func TestGate1ChecksEveryFieldAndClaimOfTheRCA(t *testing.T) {
 			r.IntroducedBy.Target = &ChangeTarget{Namespace: "demo", Kind: "Deployment", Name: "inventory"}
 		}, ""},
 		{"a target with no name", func(r *RCA) { r.IntroducedBy.Target = &ChangeTarget{Kind: "Deployment"} }, "introduced_by target needs a kind and a name"},
+		{"none_found with no claims", func(r *RCA) {
+			r.IntroducedBy = IntroducedBy{Type: NoneFound}
+			r.Summary = r.Summary[:1]
+		}, "introduced_by is none_found with no claims"},
+		{"impact with no claims", func(r *RCA) { r.Impact = nil }, "impact has no claims"},
+		{"confidence with no claims", func(r *RCA) { r.Confidence.Claims = nil }, "confidence has no claims"},
+		{"an empty evidence ledger", func(r *RCA) { r.EvidenceLedger = EvidenceLedger{} }, "evidence_ledger has no claims"},
+		{"a ledger with only not_checked", func(r *RCA) { r.EvidenceLedger = EvidenceLedger{NotChecked: []Claim{uncited}} }, ""},
 		{"confidence level unknown", func(r *RCA) { r.Confidence.Level = "certain" }, `confidence level "certain" is not low, medium, or high`},
 		{"confidence level missing", func(r *RCA) { r.Confidence.Level = "" }, `confidence level "" is not low, medium, or high`},
 
@@ -96,6 +103,14 @@ func TestGate1ChecksEveryFieldAndClaimOfTheRCA(t *testing.T) {
 		{"a ref from another Incident", func(r *RCA) { r.Impact = []Claim{cites(Observed, "elsewhere")} }, "cites elsewhere, which is not an Evidence query of this Incident"},
 		{"inferred from a missing claim", func(r *RCA) { r.Impact = []Claim{cites(Inferred, "c9")} }, "cites c9, which is not another claim"},
 		{"inferred from itself", func(r *RCA) { r.Impact = []Claim{cites(Inferred, "u1")} }, "cites u1, which is not another claim"},
+		{"inferred from an uncited gap", func(r *RCA) {
+			r.Gaps = []Claim{uncited}
+			r.Impact = []Claim{{ID: "c1", Statement: "Down.", Kind: Inferred, Cites: []string{"u1"}}}
+		}, "follows from no claim read from Evidence"},
+		{"inferred in a circle", func(r *RCA) {
+			r.Impact = []Claim{{ID: "c1", Statement: "A.", Kind: Inferred, Cites: []string{"c2"}}, {ID: "c2", Statement: "B.", Kind: Inferred, Cites: []string{"c1"}}}
+		}, "follows from no claim read from Evidence"},
+		{"an uncited claim under a reused id", func(r *RCA) { r.Impact = []Claim{{ID: "s1", Statement: "Other.", Kind: Observed}} }, "cites nothing"},
 		{"an unknown kind", func(r *RCA) { r.Impact = []Claim{cites("guess", "ok-ref")} }, `kind "guess" is neither observed nor inferred`},
 		{"recorded is the Control plane's", func(r *RCA) { r.Gaps = []Claim{cites(Recorded)} }, `kind "recorded" is neither observed nor inferred`},
 		{"no id", func(r *RCA) { r.Impact = []Claim{{Statement: "Anonymous.", Kind: Observed, Cites: []string{"ok-ref"}}} }, "has no id"},

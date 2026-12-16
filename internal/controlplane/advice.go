@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -80,15 +81,13 @@ type stepFailure struct {
 // or this Incident's Evidence, and each argument cites the Evidence its value
 // comes from. offered holds only the Executor of the Incident's Location.
 func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Declaration, rca *RCA, ledger []ledgerEntry) []stepFailure {
-	claims := map[string]bool{}
-	if rca != nil {
-		for _, c := range rca.claims() {
-			claims[c.ID] = true
-		}
-	}
 	queries := map[string]bool{} // callId → succeeded
 	for _, e := range ledger {
 		queries[e.Ref.CallID] = e.OK
+	}
+	claims := map[string]bool{}
+	if rca != nil {
+		claims = rca.grounded(queries)
 	}
 
 	var out []stepFailure
@@ -437,7 +436,7 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 	if len(failures) > 0 {
 		b.WriteString("**Not offered for approval:** the Advice fails Gate 1 (below). What happens to such Advice is not decided yet.\n\n")
 	}
-	reason := adv.Reason
+	reason := oneLine(adv.Reason)
 	if reason == "" {
 		reason = "_no reason given_"
 	}
@@ -454,6 +453,7 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 	cite := func(ids []string) string {
 		var out []string
 		for _, id := range ids {
+			id = oneLine(id)
 			if t, ok := tools[id]; ok {
 				out = append(out, fmt.Sprintf("`%s` (%s)", id, t))
 			} else {
@@ -467,12 +467,14 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 	}
 	failed := map[int][]string{}
 	for _, f := range failures {
-		failed[f.Step] = append(failed[f.Step], f.Reason)
+		failed[f.Step] = append(failed[f.Step], oneLine(f.Reason))
 	}
 	if len(adv.Steps) > 0 && d.Level > L0 {
 		b.WriteString("\n### Steps\n\n")
 		for i, s := range adv.Steps {
-			args := string(s.Args)
+			var compact bytes.Buffer
+			_ = json.Compact(&compact, s.Args) // decoded from JSON, or absent
+			args := compact.String()
 			if args == "" {
 				args = "{}"
 			}
@@ -480,9 +482,9 @@ func (v *Investigator) renderAdvice(adv Advice, failures []stepFailure, d Decisi
 			if s.Target != nil {
 				target = "`" + s.Target.String() + "`"
 			}
-			fmt.Fprintf(&b, "%d. `%s` on %s by Executor `%s` · args `%s` · cites %s\n", i+1, s.Action, target, s.Executor, args, cite(s.Cites))
+			fmt.Fprintf(&b, "%d. `%s` on %s by Executor `%s` · args `%s` · cites %s\n", i+1, oneLine(s.Action), target, oneLine(s.Executor), args, cite(s.Cites))
 			for _, name := range sortedKeys(s.ArgCites) {
-				fmt.Fprintf(&b, "   - %s from %s\n", name, cite(s.ArgCites[name]))
+				fmt.Fprintf(&b, "   - %s from %s\n", oneLine(name), cite(s.ArgCites[name]))
 			}
 			for _, r := range failed[i+1] {
 				fmt.Fprintf(&b, "   - ⚠ fails Gate 1: %s\n", r)

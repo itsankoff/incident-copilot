@@ -1,6 +1,6 @@
 # Manual test: the full RCA, Gate 1 repair, and budget exhaustion
 
-This test checks #50 on the two long-lived demo clusters. The RCA has every field of ADR 0002 D7: `summary`, `started_at`, `introduced_by`, `impact`, `confidence`, `evidence_ledger`, and `gaps`. Each field is made of Claims, and each has a fixed place in the ticket. An RCA that fails Gate 1 goes back to the model once with the findings. If it still fails, its failing Claims are labelled "not based on source evidence" and confidence is capped at `low`. An investigation that runs out of its budget still writes an RCA, with the exhaustion in `gaps`. Every attempt is audited.
+This test checks #50 on the two long-lived demo clusters. The RCA has every field of ADR 0002 D7: `summary`, `started_at`, `introduced_by`, `impact`, `confidence`, `evidence_ledger`, and `gaps`. Each field is made of Claims, and each has a fixed place in the ticket. An RCA that fails Gate 1 goes back to the model once with the findings. If it still fails, its failing Claims are labelled "not based on source evidence" and confidence is capped at `low`. When a budget is about to run out, the model gets one last turn with only `submit_rca`; either way an RCA is written, with the exhaustion in `gaps`. Every attempt is audited.
 
 Run it whenever `internal/controlplane` (`rca.go`, `investigate.go`, `prompts/rca-*.txt`) or `deploy/control-plane` change.
 
@@ -124,15 +124,17 @@ fire ManualBudgetCheck deployment=inventory
 sleep 180
 N=$(audit | jq -r 'select(.type == "investigation.started") | .incident' | tail -1)
 audit | jq -c --argjson i "$N" 'select(.incident == $i and (.type == "rca.final" or .type == "investigation.finished")) | .data | {from, exhausted, stopped, confidence}'
-# expect rca.final with exhausted "tokens" and confidence "low", and investigation.finished with
-# stopped "token budget of 3000 ran out"
+# expect rca.final with exhausted "tokens", and investigation.finished with stopped
+# "token budget of 3000 ran out"
+audit | jq -c --argjson i "$N" 'select(.incident == $i and .type == "llm.request") | .data.tools' | tail -1
+# expect ["submit_rca"] if the model reached its last turn
 rca "$N" | sed -n '/^### Gaps/,/^### Evidence queries/p'
-# expect a claim: **stopped** (recorded): The investigation stopped before ...: token budget of 3000 ran out.
+# expect a claim: **stopped** (recorded): The investigation stopped ...: token budget of 3000 ran out.
 rca "$N" | head -6
-# expect **Incomplete:** ... and **Confidence:** low (no RCA from the model)
+# expect **Incomplete:** ...
 ```
 
-If the model submitted an RCA before the budget ran out, raise the pressure (`IC_RCA_MAX_TOKENS=1500`) and fire another Alert on a Target with no Incident.
+If the model submitted on its last turn, `from` is "model" and the ticket shows its RCA, with the confidence Gate 1 allows. If it did not, or the budget was spent before that turn could run, `from` is "control plane" and the confidence line says `low (no RCA from the model)`. If `exhausted` is empty, the model finished in time: raise the pressure (`IC_RCA_MAX_TOKENS=1500`) and fire another Alert on a Target with no Incident.
 
 Put the budget back:
 

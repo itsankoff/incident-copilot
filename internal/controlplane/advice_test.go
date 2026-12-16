@@ -37,7 +37,8 @@ func TestGate1ChecksEveryStepOfTheAdvice(t *testing.T) {
 	target := signal.Target{Platform: "kubernetes", Location: "prod", Namespace: "demo", Kind: "Deployment", Name: "orders"}
 	inc := triage.Incident{ID: 1, Target: &target}
 	offered := map[string][]action.Declaration{"prod": {rollback}}
-	rca := &RCA{Summary: []Claim{{ID: "c1", Kind: Observed, Cites: []string{"ok-ref"}}}}
+	rca := &RCA{Summary: []Claim{{ID: "c1", Kind: Observed, Cites: []string{"ok-ref"}}},
+		Gaps: []Claim{{ID: "g1", Kind: Observed}, {ID: "stopped", Kind: Recorded}}}
 	ledger := []ledgerEntry{{Ref: evidence.Ref{CallID: "ok-ref"}, OK: true}, {Ref: evidence.Ref{CallID: "failed-ref"}, OK: false}}
 	good := func() Step {
 		return Step{Executor: "prod", Action: "rollback_deployment", Target: &target, Args: json.RawMessage(`{"revision":3}`),
@@ -61,6 +62,8 @@ func TestGate1ChecksEveryStepOfTheAdvice(t *testing.T) {
 		{"args not an object", func(s *Step) { s.Args = json.RawMessage(`[3]`) }, nil, "args are not a JSON object"},
 		{"missing citation", func(s *Step) { s.Cites = nil }, nil, "cites nothing"},
 		{"unknown citation", func(s *Step) { s.Cites = []string{"c9"} }, nil, "cites c9, which is neither a claim of the RCA nor an Evidence query of this Incident"},
+		{"citation of an uncited gap", func(s *Step) { s.Cites = []string{"g1"} }, nil, "cites g1, which is neither a claim"},
+		{"citation of the Control plane's claim", func(s *Step) { s.Cites = []string{"stopped"} }, nil, "cites stopped, which is neither a claim"},
 		{"citation of a failed query", func(s *Step) { s.Cites = []string{"failed-ref"} }, nil, "cites failed-ref, whose Evidence query failed"},
 		{"uncited revision", func(s *Step) { s.ArgCites = nil }, nil, `argument "revision" cites no evidence`},
 		{"revision cites a claim", func(s *Step) { s.ArgCites = map[string][]string{"revision": {"c1"}} }, nil, `argument "revision" cites c1, which is not an Evidence query of this Incident`},

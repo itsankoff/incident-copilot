@@ -132,12 +132,40 @@ func (r *RCA) claims() []Claim {
 type gateFailure struct {
 	Claim  string `json:"claim"`
 	Reason string `json:"reason"`
+	of     string // claimKey of the failing Claim; "" for a field
+}
+
+// claimKey tells Claims apart by everything they say, since a model's ids may
+// be missing or reused.
+func claimKey(c Claim) string { return fmt.Sprintf("%q", []any{c.ID, c.Statement, c.Kind, c.Cites}) }
+
+// grounded is the ids of r's Claims that rest on Evidence: an observed Claim
+// citing a successful query, or an inferred Claim that leads to one. ok says
+// which of this Incident's queries succeeded.
+func (r *RCA) grounded(ok map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for grew := true; grew; {
+		grew = false
+		for _, c := range r.claims() {
+			var rests map[string]bool
+			switch c.Kind {
+			case Observed:
+				rests = ok
+			case Inferred:
+				rests = out
+			}
+			if c.ID != "" && !out[c.ID] && slices.ContainsFunc(c.Cites, func(id string) bool { return rests[id] }) {
+				out[c.ID], grew = true, true
+			}
+		}
+	}
+	return out
 }
 
 // gate1 is Gate 1 on an RCA (ADR 0003 D4): every field has its required
 // shape, every cited Evidence ref is a query of this Incident that succeeded,
-// and every inferred Claim cites existing Claims. Claims that say what is not
-// known may cite nothing or a failed query. A nil RCA has nothing to check.
+// and every inferred Claim cites existing Claims and leads to Evidence. Claims
+// that say what is not known may cite nothing or a failed query. A nil RCA has nothing to check.
 func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 	if r == nil {
 		return nil
@@ -153,25 +181,32 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 		}
 	}
 
+	grounded := r.grounded(ok)
+
 	var out []gateFailure
 	fail := func(c Claim, format string, args ...any) {
-		out = append(out, gateFailure{c.ID, fmt.Sprintf(format, args...)})
+		out = append(out, gateFailure{c.ID, fmt.Sprintf(format, args...), claimKey(c)})
 	}
 	field := func(format string, args ...any) {
-		out = append(out, gateFailure{"", fmt.Sprintf(format, args...)})
+		out = append(out, gateFailure{Reason: fmt.Sprintf(format, args...)})
 	}
-	checked := map[string]bool{}
+	checked, reused := map[string]bool{}, map[string]bool{}
 	for _, s := range r.sections() {
 		for _, c := range s.claims {
 			// A claim repeated as is (say, under both summary and confidence)
 			// is one claim, checked once.
-			if checked[c.ID] {
-				if first := ids[c.ID]; first.Statement != c.Statement || first.Kind != c.Kind || !slices.Equal(first.Cites, c.Cites) {
-					fail(c, "claim id %q names two different claims", c.ID)
-				}
+			if checked[claimKey(c)] {
 				continue
 			}
-			checked[c.ID] = true
+			checked[claimKey(c)] = true
+			before := len(out)
+			if first := ids[c.ID]; claimKey(first) != claimKey(c) {
+				if !reused[c.ID] {
+					reused[c.ID] = true
+					fail(first, "claim id %q names two different claims", c.ID)
+				}
+				fail(c, "claim id %q names two different claims", c.ID)
+			}
 			if c.ID == "" {
 				fail(c, "has no id")
 			}
@@ -197,6 +232,9 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 			if c.Kind != Observed && c.Kind != Inferred {
 				fail(c, "kind %q is neither observed nor inferred", c.Kind)
 			}
+			if c.Kind == Inferred && !s.absence && !grounded[c.ID] && len(out) == before {
+				fail(c, "follows from no claim read from Evidence")
+			}
 		}
 	}
 
@@ -218,6 +256,9 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 		if ib.Ref != "" || ib.Target != nil {
 			field("introduced_by is none_found but names a change")
 		}
+		if len(ib.Claims) == 0 {
+			field("introduced_by is none_found with no claims")
+		}
 	default:
 		if ib.Ref == "" {
 			field("introduced_by names a %s with no ref", ib.Type)
@@ -228,6 +269,15 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 		if t := ib.Target; t != nil && (t.Kind == "" || t.Name == "") {
 			field("introduced_by target needs a kind and a name")
 		}
+	}
+	if len(r.Impact) == 0 {
+		field("impact has no claims")
+	}
+	if l := r.EvidenceLedger; len(l.Affected)+len(l.CheckedHealthy)+len(l.ChangedOtherReason)+len(l.NotChecked) == 0 {
+		field("evidence_ledger has no claims")
+	}
+	if len(r.Confidence.Claims) == 0 {
+		field("confidence has no claims")
 	}
 	switch r.Confidence.Level {
 	case "low", "medium", "high":

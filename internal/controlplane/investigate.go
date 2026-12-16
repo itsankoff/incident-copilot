@@ -104,6 +104,12 @@ var systemPrompt string
 //go:embed prompts/rca-v3-repair.txt
 var repairPrompt string
 
+// finalPrompt opens the last turn a budget allows, when only submit_rca is
+// offered.
+//
+//go:embed prompts/rca-v3-final.txt
+var finalPrompt string
+
 // incidentBrief is all the model learns about the Incident: identifiers only,
 // never Alert annotations (ADR 0003 D4). The source link is redacted before it
 // is encoded, because encoding hides a pre-signed URL's parameters from the
@@ -149,9 +155,12 @@ type loopSpec struct {
 	// which may submit again.
 	accept func(arguments string) error
 	// check, when set, runs on each accepted submission with the Evidence
-	// queries so far. Non-empty feedback goes back to the model instead of
-	// ending the loop; an error is an audit failure.
-	check func(ledger []ledgerEntry) (feedback string, err error)
+	// queries so far; last says no turn follows. Non-empty feedback goes back
+	// to the model instead of ending the loop; an error is an audit failure.
+	check func(ledger []ledgerEntry, last bool) (feedback string, err error)
+	// final, when set, reserves the last turn each budget allows: it is sent
+	// to the model, and only the submit tool is offered.
+	final string
 }
 
 // loopRun is what a loop leaves behind.
@@ -172,6 +181,10 @@ type investigation struct {
 	attempts int           // RCAs Gate 1 checked: 2 after a repair
 	loopRun
 }
+
+// cut reports whether a budget or an error cut the investigation short, even
+// if the model still submitted on its last turn.
+func (inv investigation) cut() bool { return !inv.submitted || inv.exhausted != "" }
 
 // Run investigates inc, runs Gate 1 on the answer, and comments the RCA on
 // inc's ticket. When ctx is cancelled, because the Incident closed, it stops,
@@ -202,6 +215,7 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 		promptVersion: PromptVersion, system: systemPrompt, brief: incidentBrief(inc), submit: submitSpec, submission: "RCA",
 		milestone: "investigation",
 		nudge:     "Call submit_rca with your root-cause analysis.",
+		final:     strings.TrimSpace(finalPrompt),
 		accept: func(arguments string) error {
 			var r RCA
 			if err := json.Unmarshal([]byte(arguments), &r); err != nil {
@@ -212,10 +226,10 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 		},
 		// Gate 1 runs on every RCA. The first that fails goes back to the
 		// model once with the failures (ADR 0003 D4); the second stands.
-		check: func(ledger []ledgerEntry) (string, error) {
+		check: func(ledger []ledgerEntry, last bool) (string, error) {
 			inv.attempts++
 			inv.failures = gate1(inv.rca, ledger)
-			repair := len(inv.failures) > 0 && inv.attempts == 1
+			repair := len(inv.failures) > 0 && inv.attempts == 1 && !last
 			if err := v.audit.Append(v.now(), "gate1.rca", inc.ID, map[string]any{
 				"attempt": inv.attempts, "passed": len(inv.failures) == 0, "failures": inv.failures, "rca": inv.rca, "repair": repair,
 			}); err != nil {
@@ -234,11 +248,18 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 	if ctx.Err() != nil {
 		return v.cancelled(inc, inv, context.Cause(ctx).Error())
 	}
-	// There is always an RCA (ADR 0002 D7): when the loop stopped before an
-	// RCA stood, the ticket shows what was gathered, with the stop in gaps.
+	// There is always an RCA (ADR 0002 D7): when the investigation was cut
+	// short, the ticket shows what was gathered, with the stop in gaps.
 	shown, from := inv.rca, "model"
-	if !inv.submitted {
-		shown = withStop(inv.rca, inv.stopped)
+	if inv.cut() {
+		what := "before the model submitted an RCA"
+		switch {
+		case inv.submitted:
+			what = "early, and the model submitted its RCA on the last turn"
+		case inv.rca != nil:
+			what = "before the model repaired its RCA"
+		}
+		shown = withStop(inv.rca, what, inv.stopped)
 		if inv.rca == nil {
 			from = "control plane"
 		}
@@ -296,17 +317,15 @@ func repairFeedback(failures []gateFailure) string {
 }
 
 // withStop is r, or an RCA with nothing from the model when r is nil, with
-// the reason the loop stopped recorded in its gaps.
-func withStop(r *RCA, stopped string) *RCA {
+// when and why the investigation stopped recorded in its gaps.
+func withStop(r *RCA, when, stopped string) *RCA {
 	var out RCA
-	what := "the model submitted an RCA"
 	if r != nil {
 		out = *r
 		out.Gaps = slices.Clone(r.Gaps)
-		what = "the model repaired its RCA"
 	}
 	out.Gaps = append(out.Gaps, Claim{ID: "stopped", Kind: Recorded,
-		Statement: fmt.Sprintf("The investigation stopped before %s: %s.", what, stopped)})
+		Statement: fmt.Sprintf("The investigation stopped %s: %s.", when, stopped)})
 	return &out
 }
 
@@ -329,18 +348,52 @@ func (v *Investigator) loop(ctx context.Context, inc triage.Incident, spec loopS
 	defer cancel()
 	var inv loopRun
 	msgs := []llm.Message{{Role: llm.System, Content: spec.system}, {Role: llm.User, Content: spec.brief}}
-	tools := append(slices.Clone(evidenceTools), spec.submit)
+	all := append(slices.Clone(evidenceTools), spec.submit)
+	// Turns before the last one run under working, which keeps the end of the
+	// time budget for that last one.
+	working := ctx
+	if spec.final != "" {
+		var stop context.CancelFunc
+		working, stop = context.WithTimeout(ctx, v.budget.Time*4/5)
+		defer stop()
+	}
+	outOfTime := func() bool { return ctx.Err() == nil && errors.Is(working.Err(), context.DeadlineExceeded) }
+	exhaust := func(budget string) {
+		inv.exhausted = budget
+		switch budget {
+		case "steps":
+			inv.stopped = fmt.Sprintf("step budget of %d ran out", v.budget.Steps)
+		case "tokens":
+			inv.stopped = fmt.Sprintf("token budget of %d ran out", v.budget.Tokens)
+		case "time":
+			inv.stopped = fmt.Sprintf("time budget of %s ran out", v.budget.Time)
+		}
+	}
+	used := 0 // tokens of the previous turn, the estimate for the next
 
 	for !inv.submitted {
 		switch {
 		case inv.steps >= v.budget.Steps:
-			inv.stopped = fmt.Sprintf("step budget of %d ran out", v.budget.Steps)
-			inv.exhausted = "steps"
+			exhaust("steps")
 			return inv, nil
 		case inv.tokens >= v.budget.Tokens:
-			inv.stopped = fmt.Sprintf("token budget of %d ran out", v.budget.Tokens)
-			inv.exhausted = "tokens"
+			exhaust("tokens")
 			return inv, nil
+		}
+		final, turn, tools := false, working, all
+		if spec.final != "" {
+			switch {
+			case outOfTime():
+				exhaust("time")
+			case inv.steps == v.budget.Steps-1:
+				exhaust("steps")
+			case v.budget.Tokens-inv.tokens < used:
+				exhaust("tokens")
+			}
+			if inv.exhausted != "" {
+				final, turn, tools = true, ctx, []llm.ToolSpec{spec.submit}
+				msgs = append(msgs, llm.Message{Role: llm.User, Content: spec.final})
+			}
 		}
 		inv.steps++
 		req := llm.Request{Model: v.model, Messages: redacted(msgs), Tools: tools}
@@ -349,16 +402,20 @@ func (v *Investigator) loop(ctx context.Context, inc triage.Incident, spec loopS
 		}); err != nil {
 			return inv, err
 		}
-		resp, err := v.llm.Complete(ctx, req)
+		resp, err := v.llm.Complete(turn, req)
 		if err != nil {
 			if aerr := v.audit.Append(v.now(), "llm.error", inc.ID, map[string]any{"step": inv.steps, "error": err.Error()}); aerr != nil {
 				return inv, aerr
 			}
 			v.logger.Info(spec.milestone+".step", "incident", inc.ID, "step", inv.steps, "llm", v.model, "ok", false)
-			inv.stopped = "the LLM request failed: " + err.Error()
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				inv.stopped = fmt.Sprintf("time budget of %s ran out", v.budget.Time)
-				inv.exhausted = "time"
+			switch {
+			case final: // the budget that reserved this turn stays the reason
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				exhaust("time")
+			case spec.final != "" && outOfTime():
+				continue // the reserved turn is still to come
+			default:
+				inv.stopped = "the LLM request failed: " + err.Error()
 			}
 			return inv, nil
 		}
@@ -369,29 +426,42 @@ func (v *Investigator) loop(ctx context.Context, inc triage.Incident, spec loopS
 		}
 		v.logger.Info(spec.milestone+".step", "incident", inc.ID, "step", inv.steps, "llm", resp.Model, "ok", true)
 		inv.models = append(inv.models, resp.Model)
-		inv.tokens += resp.Usage.InputTokens + resp.Usage.OutputTokens
+		used = resp.Usage.InputTokens + resp.Usage.OutputTokens
+		inv.tokens += used
 		resp.Message.Role = llm.Assistant
 		msgs = append(msgs, resp.Message)
 
-		if len(resp.Message.ToolCalls) == 0 {
+		if len(resp.Message.ToolCalls) == 0 && !final {
 			msgs = append(msgs, llm.Message{Role: llm.User, Content: spec.nudge})
 			continue
 		}
+		// One submission per response, so the model reads what Gate 1 found
+		// before it submits again.
+		answered := false
 		for _, tc := range resp.Message.ToolCalls {
-			content, err := v.toolResult(ctx, inc, spec, tc, &inv)
-			if err != nil {
-				return inv, err
+			content := `{"error":"ignored: only one submission per response is read"}`
+			if tc.Name != spec.submit.Name || !answered {
+				content, err = v.toolResult(turn, inc, spec, tools, final, tc, &inv)
+				if err != nil {
+					return inv, err
+				}
 			}
+			answered = answered || tc.Name == spec.submit.Name
 			msgs = append(msgs, llm.Message{Role: llm.Tool, ToolCallID: tc.ID, Content: content})
 		}
+		if final {
+			break
+		}
 	}
-	inv.stopped = "the model submitted its " + spec.submission
+	if inv.exhausted == "" {
+		inv.stopped = "the model submitted its " + spec.submission
+	}
 	return inv, nil
 }
 
 // toolResult runs one tool call and returns what the model reads back. It
 // returns an error only when the audit log cannot be written.
-func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec loopSpec, tc llm.ToolCall, inv *loopRun) (string, error) {
+func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec loopSpec, offered []llm.ToolSpec, last bool, tc llm.ToolCall, inv *loopRun) (string, error) {
 	logStep := func(tool string, ok bool) {
 		v.logger.Info(spec.milestone+".step", "incident", inc.ID, "step", inv.steps, "tool", tool, "ok", ok)
 	}
@@ -403,7 +473,7 @@ func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec
 			return string(b), nil
 		}
 		if spec.check != nil {
-			feedback, err := spec.check(inv.ledger)
+			feedback, err := spec.check(inv.ledger, last)
 			if err != nil {
 				return "", err
 			}
@@ -416,7 +486,7 @@ func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec
 		inv.submitted = true
 		return `{"ok":true}`, nil
 	}
-	if !slices.ContainsFunc(evidenceTools, func(t llm.ToolSpec) bool { return t.Name == tc.Name }) {
+	if !slices.ContainsFunc(offered, func(t llm.ToolSpec) bool { return t.Name == tc.Name }) {
 		logStep("(not offered)", false) // the name is the model's text, so it stays out
 		return `{"error":"tool not offered"}`, nil
 	}
@@ -489,7 +559,7 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 	b.WriteString("## Root-cause analysis\n\n")
 	failed := map[string][]string{}
 	for _, f := range inv.failures {
-		failed[f.Claim] = append(failed[f.Claim], f.Reason)
+		failed[f.of] = append(failed[f.of], oneLine(f.Reason))
 	}
 	tools := map[string]string{}
 	for _, e := range inv.ledger {
@@ -498,7 +568,7 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 	// The Control plane's own Claim is the gap withStop added; a model's
 	// Claim of kind recorded is never shown as the Control plane's.
 	ours := map[*Claim]bool{}
-	if !inv.submitted {
+	if inv.cut() {
 		ours[&r.Gaps[len(r.Gaps)-1]] = true
 	}
 	claims := func(cs []Claim) {
@@ -509,6 +579,7 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 			c := cs[i]
 			var cites []string
 			for _, id := range c.Cites {
+				id = oneLine(id)
 				if t, ok := tools[id]; ok && c.Kind == Observed {
 					cites = append(cites, fmt.Sprintf("`%s` (%s)", id, t))
 				} else {
@@ -522,19 +593,24 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 			case len(cites) > 0:
 				cited = "cites " + strings.Join(cites, ", ")
 			}
-			fmt.Fprintf(&b, "- **%s** (%s): %s · %s\n", c.ID, c.Kind, c.Statement, cited)
-			for _, reason := range failed[c.ID] {
+			fmt.Fprintf(&b, "- **%s** (%s): %s · %s\n", oneLine(c.ID), oneLine(string(c.Kind)), oneLine(c.Statement), cited)
+			if ours[&cs[i]] {
+				continue
+			}
+			for _, reason := range failed[claimKey(c)] {
 				fmt.Fprintf(&b, "  - ⚠ not based on source evidence: %s\n", reason)
 			}
 		}
 	}
 	heading := func(title string) { fmt.Fprintf(&b, "\n### %s\n\n", title) }
 
-	switch {
+	switch stopped := oneLine(inv.stopped); {
 	case inv.rca == nil:
-		fmt.Fprintf(&b, "**Incomplete:** the investigation stopped before the model submitted an RCA: %s. The sections below hold what was gathered.\n\n", inv.stopped)
+		fmt.Fprintf(&b, "**Incomplete:** the investigation stopped before the model submitted an RCA: %s. The sections below hold what was gathered.\n\n", stopped)
 	case !inv.submitted:
-		fmt.Fprintf(&b, "**Incomplete:** the investigation stopped before the model repaired its RCA: %s. Its first RCA is shown.\n\n", inv.stopped)
+		fmt.Fprintf(&b, "**Incomplete:** the investigation stopped before the model repaired its RCA: %s. Its first RCA is shown.\n\n", stopped)
+	case inv.cut():
+		fmt.Fprintf(&b, "**Incomplete:** %s, so the model submitted its RCA on the last turn from what had been gathered.\n\n", stopped)
 	}
 	switch {
 	case inv.rca == nil:
@@ -557,7 +633,7 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 	if r.StartedAt.At == "" {
 		b.WriteString("_Not known._\n\n")
 	} else {
-		fmt.Fprintf(&b, "%s\n\n", r.StartedAt.At)
+		fmt.Fprintf(&b, "At %s\n\n", oneLine(r.StartedAt.At))
 	}
 	claims(r.StartedAt.Claims)
 	heading("Introduced by")
@@ -567,9 +643,10 @@ func (v *Investigator) render(inc triage.Incident, inv investigation, r *RCA, co
 	case NoneFound:
 		b.WriteString("**None found** (`none_found`): no change was found that introduced this.\n\n")
 	default:
-		fmt.Fprintf(&b, "%s `%s`", ib.Type, ib.Ref)
-		if t := ib.Target; t != nil && inc.Target != nil && (t.Namespace != inc.Target.Namespace || t.Kind != inc.Target.Kind || t.Name != inc.Target.Name) {
-			fmt.Fprintf(&b, " on `%s`, another Target than this Incident's (`%s`)", t, inc.Target)
+		fmt.Fprintf(&b, "Change: %s `%s`", oneLine(string(ib.Type)), oneLine(ib.Ref))
+		// A target with no namespace is in the Incident's.
+		if t := ib.Target; t != nil && inc.Target != nil && (t.Namespace != "" && t.Namespace != inc.Target.Namespace || !strings.EqualFold(t.Kind, inc.Target.Kind) || t.Name != inc.Target.Name) {
+			fmt.Fprintf(&b, " on `%s`, another Target than this Incident's (`%s`)", oneLine(t.String()), inc.Target)
 		}
 		b.WriteString("\n\n")
 	}
@@ -621,6 +698,10 @@ func confidence(inv investigation) string {
 	}
 	return inv.rca.Confidence.Level
 }
+
+// oneLine is s with its line breaks collapsed, so text the model wrote cannot
+// break the ticket's layout.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func plural(n int, word string) string {
 	if n == 1 {
