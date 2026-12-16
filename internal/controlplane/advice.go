@@ -79,7 +79,8 @@ type stepFailure struct {
 // offered for this Incident and an Action it offers, its args pass the
 // Action's schema, its target is the Incident's Target, it cites RCA claims
 // that pass Gate 1 and rest on Evidence, or this Incident's Evidence, and each
-// argument cites the Evidence its value comes from. offered holds only the Executor of the Incident's Location.
+// argument cites the Evidence its value comes from. offered holds only the
+// Executor of the Incident's Location.
 func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Declaration, rca *RCA, ledger []ledgerEntry) []stepFailure {
 	queries := map[string]bool{} // callId → succeeded
 	for _, e := range ledger {
