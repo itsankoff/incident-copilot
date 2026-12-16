@@ -12,7 +12,8 @@ import (
 
 // Milestone is one step of an Incident's life, or of the Sensor link, as the
 // Control plane or the Sensor logs it: a JSON slog line whose msg is the
-// matching audit event type (#89).
+// matching audit event type (#89), except rca.repair, which follows a
+// gate1.rca event.
 type Milestone struct {
 	Msg      string
 	Incident int64
@@ -26,7 +27,7 @@ var milestones = map[string]bool{
 	"investigation.started": true, "investigation.step": true,
 	"investigation.finished": true, "investigation.exhausted": true,
 	"investigation.skipped": true, "investigation.cancelled": true, "investigation.failed": true,
-	"rca.posted":          true,
+	"rca.repair": true, "rca.posted": true,
 	"remediation.started": true, "remediation.step": true, "remediation.finished": true, "remediation.skipped": true,
 	"advice.posted": true, "ticket.ready": true, "ticket.closed": true,
 	"link.up": true, "link.down": true,
@@ -89,6 +90,8 @@ func (m Milestone) String() string {
 		return fmt.Sprintf("Investigation cancelled after %s steps: %s", m.Str("steps"), m.Str("reason"))
 	case "investigation.failed":
 		return "Investigation failed: " + m.Str("error")
+	case "rca.repair":
+		return "Gate 1 sent the RCA back to the LLM for repair (failures: " + m.Str("failures") + ")"
 	case "rca.posted":
 		return "RCA written to ticket " + m.Str("ref")
 	case "remediation.started":
@@ -125,7 +128,7 @@ func (m Milestone) step() string {
 	// submit_rca and submit_advice are how the LLM hands in its answer, not
 	// Evidence queries.
 	if tool := m.Str("tool"); tool == "submit_rca" {
-		return prefix + "the LLM " + verdict("submitted its RCA", "sent an RCA that could not be read")
+		return prefix + "the LLM " + verdict("submitted its RCA", "sent an RCA that was not accepted")
 	} else if tool == "submit_advice" {
 		return prefix + "the LLM " + verdict("submitted its Advice", "sent Advice that could not be read")
 	} else if tool != "" {
