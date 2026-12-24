@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -119,5 +120,57 @@ func TestAppendRedactsSecrets(t *testing.T) {
 	}
 	if err := Verify(bytes.NewReader(b)); err != nil {
 		t.Errorf("Verify: %v", err)
+	}
+}
+
+// brokenDisk fails the next Sync, or the next Write halfway through.
+type brokenDisk struct {
+	*os.File
+	failSync, failWrite bool
+}
+
+func (d *brokenDisk) Sync() error {
+	if d.failSync {
+		return errors.New("fsync: input/output error")
+	}
+	return d.File.Sync()
+}
+
+func (d *brokenDisk) Write(b []byte) (int, error) {
+	if d.failWrite {
+		n, _ := d.File.Write(b[:len(b)/2])
+		return n, errors.New("no space left on device")
+	}
+	return d.File.Write(b)
+}
+
+// An Executor's intent write may fail and a later one succeed: what the failed
+// one left behind must not break the chain.
+func TestAFailedAppendLeavesTheChainIntact(t *testing.T) {
+	for name, disk := range map[string]*brokenDisk{"fsync": {failSync: true}, "write": {failWrite: true}} {
+		t.Run(name, func(t *testing.T) {
+			path, _ := writeChain(t)
+			l, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			disk.File = l.f.(*os.File)
+			l.f = disk
+			if err := l.Append(t0, "step.intent", 7, nil); err == nil {
+				t.Fatal("Append reported a failed write as done")
+			}
+			disk.failSync, disk.failWrite = false, false
+			if err := l.Append(t0, "step.intent", 8, nil); err != nil {
+				t.Fatal(err)
+			}
+			_ = l.Close()
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Verify(bytes.NewReader(b)); err != nil || bytes.Count(b, []byte("\n")) != 4 {
+				t.Errorf("Verify: %v, chain:\n%s", err, b)
+			}
+		})
 	}
 }

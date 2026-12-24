@@ -9,7 +9,7 @@
 // /link/{location}/signals.
 //
 // An Executor's poll is POST /link/{location}/executor/next carrying its
-// Action catalog, answered after PollHold with 204: nothing runs yet (#57).
+// Action catalog, answered after PollHold with 204: it carries no steps yet (#58).
 // The Location's token admits both roles until enrolment is specified.
 package link
 

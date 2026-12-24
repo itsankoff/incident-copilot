@@ -51,7 +51,7 @@ make cluster         # create ic-target and ic-control-plane (make kind-clusters
 make deploy          # build the demo-svc image and deploy orders, inventory, and loadgen into ic-target
 make control-plane   # build the incident-copilot image and deploy the Control plane into ic-control-plane
 make sensor          # build the incident-copilot image and deploy the Sensor into ic-target
-make executor        # deploy the Executor into ic-target, which advertises its Actions to the Control plane;
+make executor        # after make deploy: deploy the Executor into ic-target, which advertises its Actions to the Control plane;
                      # make demo does not, so the demo's Advice is skipped
 make status          # pods in both clusters
 make k9s             # browse ic-target in k9s (CLUSTER=cp for ic-control-plane)

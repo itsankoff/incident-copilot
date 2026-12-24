@@ -1,8 +1,8 @@
-// Package audit is the Control plane's hash-chained JSONL audit log. Each
-// entry carries the hash of the entry before it, so a modified, removed, or
-// reordered entry breaks the chain and Verify reports it. It is
-// tamper-evident, not tamper-proof (ADR 0003 D8): cutting entries off the end
-// leaves a valid chain.
+// Package audit is a hash-chained JSONL audit log. The Control plane keeps one
+// chain and each Executor its own. Each entry carries the hash of the entry
+// before it, so a modified, removed, or reordered entry breaks the chain and
+// Verify reports it. It is tamper-evident, not tamper-proof (ADR 0003 D8):
+// cutting entries off the end leaves a valid chain.
 package audit
 
 import (
@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,9 +34,17 @@ type Entry struct {
 // Log appends entries to one chain. It is safe for concurrent use.
 type Log struct {
 	mu   sync.Mutex
-	f    *os.File
+	f    file
+	size int64 // of the entries written and synced
 	seq  int64
 	prev string
+}
+
+// file is the part of *os.File a Log uses.
+type file interface {
+	io.WriteCloser
+	Sync() error
+	Truncate(size int64) error
 }
 
 // Open opens or creates the log at path and continues its chain. It refuses a
@@ -50,11 +59,18 @@ func Open(path string) (*Log, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("audit log %s: %w", path, err)
 	}
-	return &Log{f: f, seq: last.Seq, prev: last.Hash}, nil
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return &Log{f: f, size: info.Size(), seq: last.Seq, prev: last.Hash}, nil
 }
 
 // Append writes one entry and syncs it to disk before returning. data goes
-// through the redactor first, so no secret reaches the log (ADR 0003 D8).
+// through the redactor first, so no secret reaches the log (ADR 0003 D8). A
+// failed Append takes back what it wrote, so the next entry still follows from
+// the last one that succeeded.
 func (l *Log) Append(t time.Time, typ string, incident int64, data any) error {
 	var raw json.RawMessage
 	if data != nil {
@@ -70,13 +86,14 @@ func (l *Log) Append(t time.Time, typ string, incident int64, data any) error {
 	e := Entry{Seq: l.seq + 1, Time: t.UTC(), Type: typ, Incident: incident, Data: raw, Prev: l.prev}
 	e.Hash = hash(e)
 	line, _ := json.Marshal(e) // as in hash
-	if _, err := l.f.Write(append(line, '\n')); err != nil {
-		return fmt.Errorf("audit %s: %w", typ, err)
+	n, err := l.f.Write(append(line, '\n'))
+	if err == nil {
+		err = l.f.Sync()
 	}
-	if err := l.f.Sync(); err != nil {
-		return fmt.Errorf("audit %s: %w", typ, err)
+	if err != nil {
+		return fmt.Errorf("audit %s: %w", typ, errors.Join(err, l.f.Truncate(l.size)))
 	}
-	l.seq, l.prev = e.Seq, e.Hash
+	l.size, l.seq, l.prev = l.size+int64(n), e.Seq, e.Hash
 	return nil
 }
 
