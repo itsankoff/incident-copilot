@@ -27,9 +27,10 @@ import (
 // fakeGitHub is a real MCP server with made-up tools, on loopback. It records
 // the calls that reach it.
 type fakeGitHub struct {
-	mu    sync.Mutex
-	calls []string
-	url   string
+	mu      sync.Mutex
+	calls   []string
+	headers http.Header // of the last request
+	url     string
 }
 
 func startFakeGitHub(t *testing.T) *fakeGitHub {
@@ -57,7 +58,13 @@ func startFakeGitHub(t *testing.T) *fakeGitHub {
 	add("actions_get", "Read a CI run.", true, &mcp.CallToolResult{IsError: true, Content: text("GET " + presignedURL + ": 403 for " + fakeGHToken)})
 	add("ask_ai", "Ask our model.", true, &mcp.CallToolResult{Content: text("hello")})
 	add("delete_file", "Delete a file.", false, &mcp.CallToolResult{Content: text("deleted")})
-	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil))
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.headers = r.Header.Clone()
+		f.mu.Unlock()
+		h.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	return f
@@ -154,6 +161,56 @@ func TestAToolOffTheAllowlistIsRefusedBeforeItLeaves(t *testing.T) {
 	refused := ofType(h.auditLog(), "evidence.refused")
 	if len(refused) != 2 || !strings.Contains(string(refused[0].Data), "github_delete_file") || refused[0].Incident != 1 {
 		t.Errorf("evidence.refused = %+v, want both refused calls", refused)
+	}
+}
+
+func TestArgumentsThatAreNotAnObjectAreRefusedBeforeTheyLeave(t *testing.T) {
+	gh := startFakeGitHub(t)
+	model := &scriptedLLM{script: func(n int, req llm.Request) llm.Response {
+		if n == 1 {
+			return callTool("github_get_commit", `["abc1234"]`)
+		}
+		return submit(RCA{Confidence: Confidence{Level: "low"}})
+	}}
+	h := startWithSources(t, model, dial, githubSource(gh.url, "get_commit"))
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+	h.cp.Wait()
+	if len(gh.calls) != 0 {
+		t.Errorf("calls that reached the server: %v, want none", gh.calls)
+	}
+	refused := ofType(h.auditLog(), "evidence.refused")
+	if len(refused) != 1 || !strings.Contains(string(refused[0].Data), "github_get_commit") || !strings.Contains(string(refused[0].Data), "not a JSON object") {
+		t.Errorf("evidence.refused = %+v, want the call refused", refused)
+	}
+}
+
+func TestTheGitHubServerIsAlwaysAskedForItsReadOnlyProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend string
+		flags   map[string]string
+	}{
+		{"no flags", "github", nil},
+		{"backend in another case", "GitHub", nil},
+		{"flag name in another case", "github", map[string]string{"x-mcp-readonly": "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := startFakeGitHub(t)
+			model := &scriptedLLM{script: func(int, llm.Request) llm.Response { return submit(RCA{Confidence: Confidence{Level: "low"}}) }}
+			src := githubSource(gh.url, "get_commit")
+			src.Backend, src.ReadOnlyFlags = tc.backend, tc.flags
+			h := startWithSources(t, model, dial, src)
+			h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+			h.cp.Wait()
+			gh.mu.Lock()
+			defer gh.mu.Unlock()
+			if got := gh.headers.Values("X-MCP-Readonly"); !slices.Equal(got, []string{"true"}) {
+				t.Errorf("X-MCP-Readonly = %q, want true", got)
+			}
+			if got := gh.headers.Get("X-MCP-Toolsets"); got == "" {
+				t.Errorf("X-MCP-Toolsets not sent")
+			}
+		})
 	}
 }
 
@@ -298,6 +355,12 @@ func TestNewSourcesValidatesAndAudits(t *testing.T) {
 		{"unknown scope", []EvidenceSource{with(func(s *EvidenceSource) { s.Scope = "mars" })}, "neither central nor a Location"},
 		{"no URL", []EvidenceSource{with(func(s *EvidenceSource) { s.URL = "" })}, "http or https"},
 		{"read-only flag switched off", []EvidenceSource{with(func(s *EvidenceSource) { s.ReadOnlyFlags = map[string]string{"X-MCP-Readonly": "false"} })}, "must stay true"},
+		{"read-only flag switched off, backend in another case", []EvidenceSource{with(func(s *EvidenceSource) {
+			s.Backend, s.ReadOnlyFlags = "GitHub", map[string]string{"X-MCP-Readonly": "false"}
+		})}, "must stay true"},
+		{"read-only flag switched off, name in another case", []EvidenceSource{with(func(s *EvidenceSource) { s.ReadOnlyFlags = map[string]string{"x-mcp-readonly": "false"} })}, "must stay true"},
+		{"one backend twice, in two cases", []EvidenceSource{gh, with(func(s *EvidenceSource) { s.Name, s.Backend, s.URL = "gh2", "GitHub", "https://other.example/mcp" })}, "exactly one Evidence source"},
+		{"sensor backend in another case", []EvidenceSource{{Name: "sensor", Backend: "Kubernetes", Scope: "prod", Route: "sensor", Tools: []string{"events"}}}, ""},
 		{"credential in the flags", []EvidenceSource{with(func(s *EvidenceSource) { s.ReadOnlyFlags = map[string]string{"authorization": "x"} })}, "must not hold a credential"},
 		{"a tool the Sensor lacks", []EvidenceSource{{Name: "sensor", Backend: "kubernetes", Scope: "prod", Route: "sensor", Tools: []string{"exec"}}}, `no tool "exec"`},
 	} {

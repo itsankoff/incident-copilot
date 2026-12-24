@@ -129,13 +129,18 @@ func NewSources(entries []EvidenceSource, locations []Location, connect func(Evi
 	s := &Sources{servers: map[string]MCPServer{}}
 	var rejected error
 	for _, e := range entries {
+		e.Backend = strings.ToLower(e.Backend)
 		e.ReadOnlyFlags = maps.Clone(e.ReadOnlyFlags)
 		if e.Route == routeMCP && e.Backend == "github" {
 			if e.ReadOnlyFlags == nil {
 				e.ReadOnlyFlags = map[string]string{}
 			}
 			for k, v := range githubFlags {
-				if _, set := e.ReadOnlyFlags[k]; !set {
+				set := false
+				for o := range e.ReadOnlyFlags {
+					set = set || strings.EqualFold(o, k)
+				}
+				if !set {
 					e.ReadOnlyFlags[k] = v
 				}
 			}
@@ -183,7 +188,7 @@ func (s *Sources) check(e EvidenceSource, locations []Location) error {
 			return fmt.Errorf("the name is used twice")
 		}
 		overlap := o.Scope == e.Scope || o.Scope == scopeCentral || e.Scope == scopeCentral
-		if overlap && (strings.EqualFold(o.Backend, e.Backend) || e.URL != "" && sameServer(o.URL, e.URL)) {
+		if overlap && (o.Backend == e.Backend || e.URL != "" && sameServer(o.URL, e.URL)) {
 			return fmt.Errorf("backend %q is already reached through %q; each backend has exactly one Evidence source", e.Backend, o.Name)
 		}
 	}

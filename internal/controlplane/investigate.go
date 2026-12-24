@@ -347,6 +347,9 @@ func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec
 		args := json.RawMessage(cmp.Or(strings.TrimSpace(tc.Arguments), "{}"))
 		if !json.Valid(args) || args[0] != '{' {
 			logStep(tc.Name, false)
+			if err := v.audit.Append(v.now(), "evidence.refused", inc.ID, map[string]string{"tool": tc.Name, "reason": "arguments are not a JSON object"}); err != nil {
+				return "", err
+			}
 			return `{"error":"arguments are not a JSON object"}`, nil
 		}
 		asked = string(redact.JSON(args))
