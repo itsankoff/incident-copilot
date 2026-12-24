@@ -68,8 +68,8 @@ sleep 300; signals "$T0"
 #   signal.received  sensor        detector:CrashLoopBackOff/ic-target/demo/Deployment/orders firing
 #   triage.decision                detector:CrashLoopBackOff/ic-target/demo/Deployment/orders join
 #   ticket.commented               detector:CrashLoopBackOff/ic-target/demo/Deployment/orders
-# DeploymentRolloutStuck joins the same Incident too. Nothing opens a second Incident for orders.
-audit | jq -c --arg t "$T0" 'select(.time > $t and .type == "signal.received" and .data.source.kind == "sensor") | .data
+# DeploymentRolloutStuck and the StuckRollout Detector Signal join the same Incident too. Nothing opens a second Incident for orders.
+audit | jq -c --arg t "$T0" 'select(.time > $t and .type == "signal.received" and .data.name == "CrashLoopBackOff") | .data
   | {source, name, severity, target, startsAt, receivedAt}' | head -1
 # expect source {"kind":"sensor","instance":"ic-target"}, name CrashLoopBackOff, severity critical,
 # target {"platform":"kubernetes","location":"ic-target","namespace":"demo","kind":"Deployment","name":"orders"}

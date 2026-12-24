@@ -25,6 +25,7 @@ type Config struct {
 	ControlPlaneURL string
 	Token           string
 	Namespaces      []string // the namespace allowlist the Detectors watch
+	DetectorsOff    []string // names of the Detectors turned off; the platform checks them
 }
 
 // LoadConfig builds a Config from environment variables read through getenv.
@@ -36,14 +37,29 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("%s: required", key)
 		}
 	}
-	for ns := range strings.SplitSeq(namespaces, ",") {
-		// An empty name would list every namespace.
-		if ns = strings.TrimSpace(ns); ns == "" {
-			return Config{}, fmt.Errorf("IC_SENSOR_NAMESPACES: empty namespace in %q", namespaces)
+	var err error
+	// An empty name would list every namespace.
+	if cfg.Namespaces, err = names("IC_SENSOR_NAMESPACES", namespaces); err != nil {
+		return Config{}, err
+	}
+	if off := getenv("IC_SENSOR_DETECTORS_OFF"); off != "" {
+		if cfg.DetectorsOff, err = names("IC_SENSOR_DETECTORS_OFF", off); err != nil {
+			return Config{}, err
 		}
-		cfg.Namespaces = append(cfg.Namespaces, ns)
 	}
 	return cfg, nil
+}
+
+// names splits key's comma-separated value, and rejects an empty name.
+func names(key, value string) ([]string, error) {
+	var out []string
+	for name := range strings.SplitSeq(value, ",") {
+		if name = strings.TrimSpace(name); name == "" {
+			return nil, fmt.Errorf("%s: empty name in %q", key, value)
+		}
+		out = append(out, name)
+	}
+	return out, nil
 }
 
 // Link is the Sensor's end of its link; *link.Client is the HTTP stand-in.

@@ -27,6 +27,9 @@ const (
 	Unknown  Severity = "unknown"
 )
 
+// SensorKind is the SourceRef kind of a Sensor, which sends Detector Signals.
+const SensorKind = "sensor"
+
 // SourceRef names the Signal source a Signal came from.
 type SourceRef struct {
 	Kind     string `json:"kind"`     // e.g. alertmanager
