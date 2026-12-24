@@ -1,5 +1,5 @@
 // Package triage decides what an incoming Signal, the passing of time, or a
-// closed ticket does to the Incidents (ADR 0002 D4). It is a pure function:
+// closed ticket does to the Incidents, and when each is investigated (ADR 0002 D4). It is a pure function:
 // no I/O, and the clock is an argument.
 package triage
 
@@ -48,6 +48,8 @@ type Incident struct {
 	OpenSince    time.Time // when it last opened or reopened
 	UpdatedAt    time.Time // the last decision about it; the idle close counts from here
 	RecurrenceOf int64     // the closed Incident this one is a recurrence of, or 0
+
+	Investigation Investigation
 }
 
 // Member is one Signal episode (key plus startsAt) in an Incident.
@@ -85,6 +87,8 @@ type Decision struct {
 	Incident Incident
 	Member   Member
 	Reason   string
+
+	Investigation Effect
 }
 
 // Triage decides what s does to incs: every Incident that is not closed, at
@@ -101,7 +105,8 @@ func Triage(incs []Incident, s signal.Signal, now time.Time) Decision {
 	}
 	i := slices.IndexFunc(incs, func(inc Incident) bool { return inc.State != StateClosed && sameIncident(inc, s) })
 	if i < 0 {
-		inc := Incident{Target: s.Target, OpenedAt: now, Members: []Member{m}, State: StateOpen, OpenSince: now, UpdatedAt: now}
+		inc := Incident{Target: s.Target, OpenedAt: now, Members: []Member{m}, State: StateOpen, OpenSince: now, UpdatedAt: now,
+			Investigation: Investigation{Pending: true}}
 		if s.Target == nil {
 			inc.Key = noTargetKey(s)
 		}
@@ -110,11 +115,11 @@ func Triage(incs []Incident, s signal.Signal, now time.Time) Decision {
 				inc.RecurrenceOf = old.ID
 			}
 		}
-		return Decision{Kind: Open, Incident: inc, Member: m}
+		return Decision{Kind: Open, Incident: inc, Member: m, Investigation: First}
 	}
 
 	inc := clone(incs[i])
-	kind := Join
+	kind, episode := Join, false
 	j := slices.IndexFunc(inc.Members, func(old Member) bool { return old.Key == s.Key && old.StartsAt.Equal(s.StartsAt) })
 	if j >= 0 {
 		old := inc.Members[j]
@@ -129,13 +134,19 @@ func Triage(incs []Incident, s signal.Signal, now time.Time) Decision {
 		m = inc.Members[j]
 	} else {
 		inc.Members = append(inc.Members, m)
+		episode = true
 	}
 	inc.UpdatedAt = now
 	if inc.State == StateResolved {
 		inc.State, inc.Outcome, inc.OpenSince = StateOpen, "", now
 		kind = Reopen
 	}
-	return Decision{Kind: kind, Incident: inc, Member: m}
+	d := Decision{Kind: kind, Member: m}
+	if episode || kind == Reopen {
+		d.Investigation = reinvestigate(&inc)
+	}
+	d.Incident = inc
+	return d
 }
 
 // resolveKey ends the firing member with key in the open Incidents.
@@ -230,6 +241,7 @@ func end(inc Incident, j int, outcome Outcome, now time.Time) Decision {
 func closeIncident(inc Incident, now time.Time, reason string) Decision {
 	inc = clone(inc)
 	inc.State, inc.UpdatedAt = StateClosed, now
+	inc.Investigation.Pending, inc.Investigation.Running = false, false
 	return Decision{Kind: Close, Incident: inc, Reason: reason}
 }
 

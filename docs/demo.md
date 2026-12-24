@@ -158,7 +158,7 @@ You'll find the `llm.*` requests and responses with both model names, the `evide
 
 `make demo` is safe to run again. It reuses the clusters, upgrades what changed, and restores the demo's healthy baseline before the next fault.
 
-On a re-run, the Control plane still holds the earlier run's Incident about `orders`. A new fault would join that Incident instead of opening a new one, and a joined Incident is not investigated again. So `make demo` offers to start the Control plane from a clean state. Answer yes, the default, to see a new investigation. That deletes the demo's Incidents, local tickets, and audit log.
+On a re-run, the Control plane still holds the earlier run's Incident about `orders`. A new fault would join that Incident instead of opening a new one, and an Incident is re-investigated at most 3 times, on the same ticket. So `make demo` offers to start the Control plane from a clean state. Answer yes, the default, to see a new investigation. That deletes the demo's Incidents, local tickets, and audit log.
 
 At the end, `make demo` offers two clean-ups. Both default to no:
 

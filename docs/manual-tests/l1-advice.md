@@ -19,7 +19,7 @@ See `internal/controlplane/advice_test.go`. Every other step below was run live 
 - `.env.demo` sets `IC_GITHUB_REPO`, `IC_GITHUB_TOKEN`, and `OPENROUTER_API_KEY`, so tickets are real GitHub issues and the RCA and remediation loops use a real model.
 - `jq` and `gh` are installed. Run every command from the repository root, in bash, in one shell.
 
-Each new Incident opens a real issue in the tickets repository. An Incident keeps its Target until it closes, 24 hours after it resolves or when a human closes its ticket, so a later Alert on that Target only adds comments. Steps 3 to 6 need four Targets with no Incident: `orders`, `inventory`, `loadgen`, and a pod-only key. On clusters that have been used before, reset the Control plane's state first (step 1). That deletes its Incidents and audit log.
+Each new Incident opens a real issue in the tickets repository. An Incident keeps its Target until it closes, 24 hours after it resolves or when a human closes its ticket, so a later Alert on that Target joins it, on the same ticket. Steps 3 to 6 need four Targets with no Incident: `orders`, `inventory`, `loadgen`, and a pod-only key. On clusters that have been used before, reset the Control plane's state first (step 1). That deletes its Incidents and audit log.
 
 ## 1. Deploy, and reset the Control plane's state if needed
 
@@ -75,7 +75,7 @@ kubectl --context kind-ic-target -n incident-copilot get pod -l app.kubernetes.i
 make fault F=crash-loop
 # PodCrashLooping fires within about 3 minutes and opens Incident 1 on orders. The RCA and the
 # Advice follow within a few minutes.
-sleep 240
+sleep 270
 audit | jq -c 'select(.incident == 1) | [.seq, .type, (.data.reason // .data.kind // .data.passed // .data.level // "")]'
 # expect, in order: triage.decision open; ticket.created; investigation.started; llm.* and
 # evidence.query; gate1.rca; investigation.finished; ticket.commented rca; remediation.started;
@@ -102,7 +102,7 @@ curl -s localhost:8081/debug/kill-switch                                  # expe
 curl -s -o /dev/null -w '%{http_code}\n' -X PUT localhost:8081/debug/kill-switch -d '{"level":"L1"}'   # expect 204
 curl -s -o /dev/null -w '%{http_code}\n' -X PUT localhost:8081/debug/kill-switch -d '{"level":"L3"}'   # expect 400
 fire ManualAdviceCheck deployment=inventory
-sleep 150
+sleep 180
 advice 2 | grep -E 'capped at|allows up to'
 # expect, among the caps: capped at L1: the kill switch is set to L1. For a healthy inventory the
 # model usually escalates: "**Escalate:**" with its own reason.
@@ -115,7 +115,7 @@ icp get pod -l app.kubernetes.io/name=control-plane \
 
 ```sh
 fire ManualPodOnly pod=orders-7d9f8c6b5-x2k4p
-sleep 30
+sleep 60
 advice 3
 # expect: **Autonomy level:** L1, "capped at L1: the Incident has no Target", "capped at L1: there is
 # no RCA", and "**Escalate:** the Incident has no Target, so no Action can be aimed at it". No LLM call:
@@ -129,7 +129,7 @@ sen scale deploy/executor --replicas=0
 sleep 35
 audit | jq -c 'select(.type == "executor.offline")'   # expect location ic-target
 fire ManualNoExecutor deployment=loadgen
-sleep 90
+sleep 120
 advice 4 | grep Escalate
 # expect: **Escalate:** the Executor of Location ic-target is not linked, so no Actions are offered
 sen scale deploy/executor --replicas=1

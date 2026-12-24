@@ -113,12 +113,13 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	} else {
 		logger.Warn("OPENROUTER_API_KEY unset: Incidents get tickets but are not investigated")
 	}
-	cp := controlplane.New(alertmanager.New([]signal.Source{cfg.Alertmanager}), st, tickets, log, logger, time.Now, inv)
+	cp := controlplane.New(alertmanager.New([]signal.Source{cfg.Alertmanager}), st, tickets, log, logger, time.Now, inv, cfg.SettleWindow)
 	hub.Signals = cp.SensorSignal
-	// Deferred after the store and audit log, so it runs before they close: an
-	// investigation in flight finishes (within its time budget, unless the pod
-	// is killed first), though its Evidence queries fail once the hub stops.
-	defer cp.Wait()
+	// Deferred after the store and audit log, so it runs before they close.
+	defer cp.Stop()
+	if err := cp.Resume(ctx); err != nil {
+		return err
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/link/", hub.Handler())
@@ -150,6 +151,20 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 			}
 		}
 	}()
+	go func() {
+		t := time.NewTicker(controlplane.StartDueEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if err := cp.StartDue(ctx); err != nil {
+					logger.Error("start investigations: " + err.Error())
+				}
+			}
+		}
+	}()
 	hubDone := make(chan struct{})
 	go func() {
 		defer close(hubDone)
@@ -167,6 +182,9 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 	}
+	// First, so that an investigation is interrupted, to run again after the
+	// restart, rather than finished without the Evidence the hub no longer serves.
+	cp.Stop()
 	<-hubDone // releases held polls, which Shutdown would otherwise wait for
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

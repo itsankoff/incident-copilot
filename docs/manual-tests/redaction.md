@@ -75,7 +75,7 @@ am amtool alert add RedactionCheck severity=warning namespace=demo deployment="$
 
 `amtool` may warn that it fell back to the classic matchers parser for the annotation. The alert is still added.
 
-Wait about a minute, then save the run's part of the audit log:
+Wait about two minutes, then save the run's part of the audit log:
 
 ```sh
 audit | jq -c --argjson s "$SEQ" 'select(.seq > $s)' > "$RUN/audit.jsonl"

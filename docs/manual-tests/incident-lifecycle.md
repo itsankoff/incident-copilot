@@ -103,12 +103,13 @@ The issue gets `Signal expired, with no firing notice for 10 minutes: …` and *
 
 ## 5. A human closes the ticket while the investigation runs
 
-Fire on `loadgen`, and close its issue the moment it appears. The investigation takes about 20 to 40 seconds:
+Fire on `loadgen`, and close its issue once the investigation starts, 30 seconds after the issue appears (the [settle window](settle-window.md)). The investigation takes about 20 to 40 seconds:
 
 ```sh
 T=$(date -u +%FT%TZ)
 fire LcClose loadgen warning
 until N=$(issue LcClose) && [ -n "$N" ]; do sleep 1; done
+sleep 35   # the settle window
 gh issue close "$N" -R "$R" --reason "not planned"
 sleep 75
 since "$T"

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/itsankoff/incident-copilot/internal/signal"
+	"github.com/itsankoff/incident-copilot/internal/triage"
 )
 
 // Config is the Control plane's configuration. Packaging and the
@@ -21,8 +22,9 @@ type Config struct {
 	GitHub       *GitHub // nil: the local ticketing adapter, for demos
 	LLM          *LLM    // nil: Incidents are not investigated
 	Locations    []Location
-	Policy       Policy // autonomy ceilings per Environment
-	DebugAddr    string // loopback only: see Evidence.DebugHandler
+	Policy       Policy        // autonomy ceilings per Environment
+	SettleWindow time.Duration // from an Incident's opening to its first investigation
+	DebugAddr    string        // loopback only: see Evidence.DebugHandler
 }
 
 // Location is one watched place, its Environment, and the static token its
@@ -109,6 +111,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	var err error
 	if cfg.Locations, err = parseLocations(getenv("IC_LOCATIONS")); err != nil {
 		return Config{}, err
+	}
+	if cfg.SettleWindow, err = time.ParseDuration(env("IC_SETTLE_WINDOW", triage.DefaultSettleWindow.String())); err != nil || cfg.SettleWindow < 0 {
+		return Config{}, fmt.Errorf("IC_SETTLE_WINDOW: want a duration such as 30s, or 0 for immediately")
 	}
 	cfg.Policy = parsePolicy(getenv("IC_ENVIRONMENT_CEILINGS"))
 	return cfg, nil

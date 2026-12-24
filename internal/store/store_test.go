@@ -48,7 +48,8 @@ func TestLifecycleRoundTrips(t *testing.T) {
 	second := save(t, st, triage.Incident{Target: orders, OpenedAt: t0, Members: []triage.Member{ended}, State: triage.StateClosed,
 		Outcome: triage.OutcomeExpired, RecurrenceOf: first})
 	keyed := save(t, st, triage.Incident{Key: "am/ppp", OpenedAt: t0, OpenSince: t0, UpdatedAt: t0.Add(time.Hour),
-		Members: []triage.Member{m}, State: triage.StateResolved, Outcome: triage.OutcomeResolved})
+		Members: []triage.Member{m}, State: triage.StateResolved, Outcome: triage.OutcomeResolved,
+		Investigation: triage.Investigation{Pending: true, Running: true, Reinvestigations: 2}})
 
 	got, err := st.Incidents(context.Background())
 	if err != nil {
@@ -61,7 +62,8 @@ func TestLifecycleRoundTrips(t *testing.T) {
 		!g.Members[0].EndedAt.Equal(ended.EndedAt) {
 		t.Errorf("closed Incident %+v", g)
 	}
-	if g := got[1]; g.State != triage.StateResolved || !g.UpdatedAt.Equal(t0.Add(time.Hour)) || !g.OpenSince.Equal(t0) {
+	if g := got[1]; g.State != triage.StateResolved || !g.UpdatedAt.Equal(t0.Add(time.Hour)) || !g.OpenSince.Equal(t0) ||
+		g.Investigation != (triage.Investigation{Pending: true, Running: true, Reinvestigations: 2}) {
 		t.Errorf("resolved Incident %+v", g)
 	}
 }

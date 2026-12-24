@@ -68,6 +68,23 @@ func TestLoadConfigGitHub(t *testing.T) {
 	}
 }
 
+func TestLoadConfigSettleWindow(t *testing.T) {
+	for set, want := range map[string]time.Duration{"": 30 * time.Second, "0": 0, "2m": 2 * time.Minute} {
+		env := required()
+		env["IC_SETTLE_WINDOW"] = set
+		if cfg, err := LoadConfig(envMap(env)); err != nil || cfg.SettleWindow != want {
+			t.Errorf("IC_SETTLE_WINDOW=%q: %v (err %v), want %v", set, cfg.SettleWindow, err, want)
+		}
+	}
+	for _, set := range []string{"-1s", "30", "soon"} {
+		env := required()
+		env["IC_SETTLE_WINDOW"] = set
+		if _, err := LoadConfig(envMap(env)); err == nil || !strings.Contains(err.Error(), "IC_SETTLE_WINDOW") {
+			t.Errorf("IC_SETTLE_WINDOW=%q: error %v, want one naming it", set, err)
+		}
+	}
+}
+
 func TestLoadConfigErrors(t *testing.T) {
 	for key := range required() {
 		t.Run("missing "+key, func(t *testing.T) {

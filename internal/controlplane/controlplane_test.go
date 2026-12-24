@@ -152,6 +152,14 @@ func start(t *testing.T, dir string, tickets *fakeTickets, sources []signal.Sour
 func startWith(t *testing.T, dir string, tickets *fakeTickets, sources []signal.Source, wrap func(*store.Store) Store,
 	inv func(*store.Store, *audit.Log, Ticketing, *slog.Logger, func() time.Time) *Investigator) *harness {
 	t.Helper()
+	return startSettling(t, dir, tickets, sources, wrap, inv, 0)
+}
+
+// startSettling is startWith with a settle window; the others have none, so
+// an Incident is investigated as soon as it opens.
+func startSettling(t *testing.T, dir string, tickets *fakeTickets, sources []signal.Source, wrap func(*store.Store) Store,
+	inv func(*store.Store, *audit.Log, Ticketing, *slog.Logger, func() time.Time) *Investigator, settle time.Duration) *harness {
+	t.Helper()
 	st, err := store.Open(filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +179,7 @@ func startWith(t *testing.T, dir string, tickets *fakeTickets, sources []signal.
 	if inv != nil {
 		investigator = inv(st, log, tickets, logger, now)
 	}
-	h.cp = New(alertmanager.New(sources), s, tickets, log, logger, now, investigator)
+	h.cp = New(alertmanager.New(sources), s, tickets, log, logger, now, investigator, settle)
 	srv := httptest.NewServer(h.cp.Handler())
 	h.url = srv.URL
 	h.close = func() {

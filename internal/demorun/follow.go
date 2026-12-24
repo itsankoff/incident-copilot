@@ -82,7 +82,7 @@ func (f *Follow) Observe(m Milestone) bool {
 }
 
 // Joined reports whether the fault's Signal joined an Incident that already
-// existed, open or resolved, which is not investigated again.
+// existed, open or resolved, which is re-investigated only up to its limit.
 func (f *Follow) Joined() bool {
 	return f.Decision == "join" || f.Decision == "reopen"
 }

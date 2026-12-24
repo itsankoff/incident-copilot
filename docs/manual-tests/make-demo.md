@@ -61,7 +61,7 @@ Step 2 says the clusters already exist, and step 7 restores the baseline left by
 make demo
 ```
 
-Answer `n` to a clean Control plane state. The timeline shows `Triage joined the Signal to open Incident N`, and no investigation. About 90 seconds later, the `Result` section explains that the fault joined an open Incident, and how to get a new investigation.
+Answer `n` to a clean Control plane state. The timeline shows `Triage joined the Signal to open Incident N`, then a re-investigation, whose RCA goes on the same ticket. Once the Incident has had its 3 re-investigations there is none: about 90 seconds after the Signal, the `Result` section explains that the fault joined an open Incident, and how to get a new investigation.
 
 ## 5. Without an OpenRouter key
 

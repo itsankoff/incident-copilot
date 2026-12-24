@@ -140,7 +140,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | Variable | Default | Meaning |
 |---|---|---|
 | `IC_LISTEN_ADDR` | `:8080` | HTTP listen address |
-| `IC_STATE_PATH` | `incident-copilot.db` | SQLite file holding Incidents, ticket references, and the kill switch |
+| `IC_STATE_PATH` | `incident-copilot.db` | SQLite file holding Incidents, ticket references, queued investigations, and the kill switch |
 | `IC_AUDIT_PATH` | `audit.jsonl` | Hash-chained audit log |
 | `IC_ALERTMANAGER_INSTANCE` | required | Name of the Alertmanager Signal source, the prefix of every Signal key |
 | `IC_ALERTMANAGER_TOKEN` | required | Bearer token that Alertmanager sends. During rotation, two comma-separated tokens, both valid |
@@ -150,6 +150,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | `IC_GITHUB_TOKEN` | unset | Token allowed to create issues and comments in `IC_GITHUB_REPO` |
 | `IC_LOCATIONS` | unset | Control plane: comma-separated `name:environment:token` entries, one per Location. A Sensor whose Location is not listed is refused |
 | `OPENROUTER_API_KEY` | unset | Control plane: OpenRouter API key for the RCA loop. Unset, Incidents get tickets but are not investigated |
+| `IC_SETTLE_WINDOW` | `30s` | Control plane: how long after an Incident opens its first investigation starts, so Signals that arrive together are investigated together. `0` starts it immediately |
 | `IC_LLM_MODEL` | `openrouter/free` | Control plane: model the RCA loop asks for. With `openrouter/free` each answer may come from another free model; the audit log records which |
 | `IC_RCA_MAX_STEPS` | `8` | Control plane: LLM requests per loop, for the RCA loop and again for the remediation loop |
 | `IC_RCA_MAX_TOKENS` | `100000` | Control plane: input plus output tokens per loop |
@@ -207,6 +208,7 @@ Done:
 - [x] Local demo ticketing and readable Incident milestone logs ([#89](https://github.com/itsankoff/incident-copilot/issues/89))
 - [x] The CrashLoopBackOff Detector in the Sensor ([#54](https://github.com/itsankoff/incident-copilot/issues/54))
 - [x] One-command local demo, `make demo` ([#90](https://github.com/itsankoff/incident-copilot/issues/90), PR [#82](https://github.com/itsankoff/incident-copilot/pull/82))
+- [x] The settle window, and re-investigation on the same ticket ([#53](https://github.com/itsankoff/incident-copilot/issues/53))
 - [x] ADRs on the autonomy and trust model, and on product scope and platform seams
 
 In progress:
@@ -216,7 +218,7 @@ In progress:
 Planned:
 
 - [ ] The OOMKilled, stuck rollout, ImagePullBackOff, and FailedScheduling Detectors ([#55](https://github.com/itsankoff/incident-copilot/issues/55))
-- [ ] The full RCA shape with Gate 1 repair ([#50](https://github.com/itsankoff/incident-copilot/issues/50)), the settle window with re-investigation ([#53](https://github.com/itsankoff/incident-copilot/issues/53)), and past resolved Incidents as hypotheses ([#66](https://github.com/itsankoff/incident-copilot/issues/66))
+- [ ] The full RCA shape with Gate 1 repair ([#50](https://github.com/itsankoff/incident-copilot/issues/50)) and past resolved Incidents as hypotheses ([#66](https://github.com/itsankoff/incident-copilot/issues/66))
 - [ ] More Evidence: `metrics`, `logs`, `changes`, and `list_workloads` ([#51](https://github.com/itsankoff/incident-copilot/issues/51), [#52](https://github.com/itsankoff/incident-copilot/issues/52)), and the GitHub MCP server ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
 - [ ] The Executor and L2: `rollback_deployment`, `restart_pod`, and `scale_up`, approve, run, verify, and escalate, edits on a review page, and approval from Slack ([#57](https://github.com/itsankoff/incident-copilot/issues/57), [#58](https://github.com/itsankoff/incident-copilot/issues/58), [#59](https://github.com/itsankoff/incident-copilot/issues/59), [#60](https://github.com/itsankoff/incident-copilot/issues/60), [#61](https://github.com/itsankoff/incident-copilot/issues/61))
 - [ ] Runbooks as investigation guides and as the source of Advice, imported from Confluence ([#63](https://github.com/itsankoff/incident-copilot/issues/63), [#64](https://github.com/itsankoff/incident-copilot/issues/64), [#65](https://github.com/itsankoff/incident-copilot/issues/65))
