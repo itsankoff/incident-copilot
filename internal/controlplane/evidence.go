@@ -22,6 +22,8 @@ type Link interface {
 	// Call carries one Call to location's Sensor and waits for its Answer.
 	Call(ctx context.Context, location string, c evidence.Call) (evidence.Answer, error)
 	Online(location string) bool
+	// Tools asks location's Sensor for the health of its tools.
+	Tools(ctx context.Context, location string) ([]evidence.ToolStatus, error)
 }
 
 // Evidence runs Evidence queries: it routes each to the Sensor of its Target's
@@ -70,6 +72,9 @@ func (e *Evidence) Query(ctx context.Context, incident int64, q evidence.Query) 
 		entry["outcome"], entry["error"] = "error", err.Error()
 	case answer.Error != "":
 		entry["outcome"] = "tool_error"
+		if answer.Refused {
+			entry["outcome"] = "refused" // outside the Sensor's read scope
+		}
 		err = fmt.Errorf("%s: %s", q.Tool, answer.Error)
 	default:
 		sum := sha256.Sum256(answer.Data)

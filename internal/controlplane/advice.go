@@ -17,9 +17,9 @@ import (
 
 // AdvicePromptVersion names the remediation loop's prompts and tools. Change
 // it whenever they change.
-const AdvicePromptVersion = "advice-v2"
+const AdvicePromptVersion = "advice-v4"
 
-//go:embed prompts/advice-v2.txt
+//go:embed prompts/advice-v4.txt
 var advicePrompt string
 
 // Executors tells the Control plane what each Location's Executor offers;
@@ -78,7 +78,8 @@ type stepFailure struct {
 // offered for this Incident and an Action it offers, its args pass the
 // Action's schema, its target is the Incident's Target, it cites RCA claims
 // or this Incident's Evidence, and each argument cites the Evidence its value
-// comes from. offered holds only the Executor of the Incident's Location.
+// comes from, read from that same Target: the loops may read others, whose
+// values say nothing about this one. offered holds only the Executor of the Incident's Location.
 func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Declaration, rca *RCA, ledger []ledgerEntry) []stepFailure {
 	claims := map[string]bool{}
 	if rca != nil {
@@ -87,8 +88,10 @@ func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Decl
 		}
 	}
 	queries := map[string]bool{} // callId → succeeded
+	read := map[string]signal.Target{}
 	for _, e := range ledger {
 		queries[e.Ref.CallID] = e.OK
+		read[e.Ref.CallID] = e.Ref.Target
 	}
 
 	var out []stepFailure
@@ -143,6 +146,8 @@ func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Decl
 			for _, id := range cites {
 				if p := queryProblem(queries, id, "not an Evidence query of this Incident"); p != "" {
 					fail("argument %q cites %s, %s", name, id, p)
+				} else if inc.Target != nil && read[id] != *inc.Target {
+					fail("argument %q cites %s, which read %s, not the Incident's Target", name, id, read[id])
 				}
 			}
 		}
@@ -203,9 +208,10 @@ var submitAdviceSpec = llm.ToolSpec{
 // after Gate 1, the Evidence refs it may cite, and the offered Actions.
 func adviceBrief(inc triage.Incident, rca *RCA, conf string, ledger []ledgerEntry, offered map[string][]action.Declaration) string {
 	type ref struct {
-		CallID string `json:"callId"`
-		Tool   string `json:"tool"`
-		OK     bool   `json:"ok"`
+		CallID string        `json:"callId"`
+		Tool   string        `json:"tool"`
+		Target signal.Target `json:"target"`
+		OK     bool          `json:"ok"`
 	}
 	type executor struct {
 		Name    string               `json:"name"`
@@ -219,7 +225,7 @@ func adviceBrief(inc triage.Incident, rca *RCA, conf string, ledger []ledgerEntr
 		Executors  []executor     `json:"executors"`
 	}{Target: inc.Target, RCA: rca, Confidence: conf}
 	for _, e := range ledger {
-		brief.Evidence = append(brief.Evidence, ref{e.Ref.CallID, e.Tool, e.OK})
+		brief.Evidence = append(brief.Evidence, ref{e.Ref.CallID, e.Tool, e.Ref.Target, e.OK})
 	}
 	for _, name := range sortedKeys(offered) {
 		brief.Executors = append(brief.Executors, executor{name, offered[name]})
@@ -278,7 +284,7 @@ func (v *Investigator) killSwitch(ctx context.Context) KillSwitch {
 // decides its Autonomy level, and comments it on the ticket. Nothing runs: at
 // L1 the ticket shows the steps to carry out by hand. It returns only audit
 // and ticketing failures.
-func (v *Investigator) advise(ctx context.Context, inc triage.Incident, rca *RCA, rcaLedger []ledgerEntry, conf string) error {
+func (v *Investigator) advise(ctx context.Context, inc triage.Incident, tools toolset, rca *RCA, rcaLedger []ledgerEntry, conf string) error {
 	offered, skip := v.offered(inc)
 	var adv Advice
 	var run *loopRun
@@ -300,14 +306,15 @@ func (v *Investigator) advise(ctx context.Context, inc triage.Incident, rca *RCA
 		}
 		if err := v.audit.Append(v.now(), "remediation.started", inc.ID, map[string]any{
 			"model": v.model, "promptVersion": AdvicePromptVersion, "budget": v.budget,
-			"tools": toolNames(evidenceTools), "offered": names,
+			"tools": toolNames(tools.specs), "offered": names,
 		}); err != nil {
 			return err
 		}
 		v.logger.Info("remediation.started", "incident", inc.ID, "model", v.model)
 		var submitted Advice
 		r, err := v.loop(ctx, inc, loopSpec{
-			promptVersion: AdvicePromptVersion, system: advicePrompt, brief: adviceBrief(inc, rca, conf, rcaLedger, offered),
+			promptVersion: AdvicePromptVersion, system: advicePrompt, brief: adviceBrief(inc, rca, conf, rcaLedger, offered) + tools.brief(),
+			tools:  tools,
 			submit: submitAdviceSpec, submission: "Advice", milestone: "remediation", nudge: "Call submit_advice with your Advice.",
 			accept: func(arguments string) error {
 				var a Advice

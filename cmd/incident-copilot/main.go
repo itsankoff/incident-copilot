@@ -100,6 +100,14 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	}
 	hub := link.NewHub(tokens, log, time.Now)
 	ev := controlplane.NewEvidence(cfg.Locations, hub, log, time.Now)
+	hub.Linked = func(location string) {
+		offered, unavailable, err := ev.CheckTools(ctx, location)
+		if err != nil {
+			logger.Error("evidence.tools: "+err.Error(), "location", location)
+			return
+		}
+		logger.Info("evidence.tools", "location", location, "offered", offered, "unavailable", unavailable)
+	}
 
 	var inv *controlplane.Investigator
 	model := ""
@@ -182,8 +190,9 @@ func runSensor(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	scope := sensor.Scope{Location: cfg.Location, Namespaces: cfg.Namespaces, Kinds: kubernetes.ClusterKinds}
 	logger.Info("sensor dialing", "location", cfg.Location, "controlPlane", cfg.ControlPlaneURL, "namespaces", cfg.Namespaces)
-	sensor.New(link.NewClient(cfg.ControlPlaneURL, cfg.Location, cfg.Token), tools, detectors, logger).Run(ctx)
+	sensor.New(link.NewClient(cfg.ControlPlaneURL, cfg.Location, cfg.Token), scope, tools, detectors, logger).Run(ctx)
 	return nil
 }
 

@@ -38,7 +38,8 @@ func TestGate1ChecksEveryStepOfTheAdvice(t *testing.T) {
 	inc := triage.Incident{ID: 1, Target: &target}
 	offered := map[string][]action.Declaration{"prod": {rollback}}
 	rca := &RCA{Summary: []Claim{{ID: "c1", Kind: Observed, Cites: []string{"ok-ref"}}}}
-	ledger := []ledgerEntry{{Ref: evidence.Ref{CallID: "ok-ref"}, OK: true}, {Ref: evidence.Ref{CallID: "failed-ref"}, OK: false}}
+	ledger := []ledgerEntry{{Ref: evidence.Ref{CallID: "ok-ref", Target: target}, OK: true}, {Ref: evidence.Ref{CallID: "failed-ref", Target: target}, OK: false},
+		{Ref: evidence.Ref{CallID: "other-ref", Target: signal.Target{Platform: "kubernetes", Location: "prod", Namespace: "demo", Kind: "Deployment", Name: "inventory"}}, OK: true}}
 	good := func() Step {
 		return Step{Executor: "prod", Action: "rollback_deployment", Target: &target, Args: json.RawMessage(`{"revision":3}`),
 			Cites: []string{"c1"}, ArgCites: map[string][]string{"revision": {"ok-ref"}}}
@@ -64,6 +65,8 @@ func TestGate1ChecksEveryStepOfTheAdvice(t *testing.T) {
 		{"citation of a failed query", func(s *Step) { s.Cites = []string{"failed-ref"} }, nil, "cites failed-ref, whose Evidence query failed"},
 		{"uncited revision", func(s *Step) { s.ArgCites = nil }, nil, `argument "revision" cites no evidence`},
 		{"revision cites a claim", func(s *Step) { s.ArgCites = map[string][]string{"revision": {"c1"}} }, nil, `argument "revision" cites c1, which is not an Evidence query of this Incident`},
+		{"cites evidence about another Target", func(s *Step) { s.Cites = []string{"other-ref"} }, nil, ""},
+		{"revision read from another Target", func(s *Step) { s.ArgCites = map[string][]string{"revision": {"other-ref"}} }, nil, `argument "revision" cites other-ref, which read prod/demo/Deployment/inventory, not the Incident's Target`},
 		{"citation for no argument", func(s *Step) { s.ArgCites["replicas"] = []string{"ok-ref"} }, nil, `cites evidence for argument "replicas", which the step does not have`},
 		{"another Target", func(s *Step) { other := target; other.Name = "inventory"; s.Target = &other }, nil, "is not the Incident's Target"},
 		{"Target kind not accepted", func(s *Step) { st := target; st.Kind = "StatefulSet"; s.Target = &st }, &triage.Incident{ID: 1, Target: &signal.Target{Platform: "kubernetes", Location: "prod", Namespace: "demo", Kind: "StatefulSet", Name: "orders"}}, "rollback_deployment does not accept Target kind StatefulSet"},

@@ -159,7 +159,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | `IC_SENSOR_LOCATION` | required (Sensor) | Location this Sensor serves |
 | `IC_CONTROL_PLANE_URL` | required (Sensor, Executor) | Control plane address the Sensor or Executor dials |
 | `IC_SENSOR_TOKEN` | required (Sensor) | The token `IC_LOCATIONS` holds for this Location |
-| `IC_SENSOR_NAMESPACES` | required (Sensor) | Comma-separated namespaces the Sensor's Detectors watch |
+| `IC_SENSOR_NAMESPACES` | required (Sensor) | Comma-separated namespace allowlist: what the Sensor's Detectors watch and its tools may read. Each needs a RoleBinding, as in [`deploy/sensor/sensor.yaml`](deploy/sensor/sensor.yaml) |
 | `IC_EXECUTOR_LOCATION` | required (Executor) | Location this Executor serves |
 | `IC_EXECUTOR_TOKEN` | required (Executor) | The token `IC_LOCATIONS` holds for this Location: the link stand-in authenticates a Location, not a role |
 
@@ -207,6 +207,7 @@ Done:
 - [x] Local demo ticketing and readable Incident milestone logs ([#89](https://github.com/itsankoff/incident-copilot/issues/89))
 - [x] The CrashLoopBackOff Detector in the Sensor ([#54](https://github.com/itsankoff/incident-copilot/issues/54))
 - [x] One-command local demo, `make demo` ([#90](https://github.com/itsankoff/incident-copilot/issues/90), PR [#82](https://github.com/itsankoff/incident-copilot/pull/82))
+- [x] `changes` and `list_workloads`, the Sensor's read scope and per-namespace RBAC, and tool health checks whose failures are gaps in the RCA ([#52](https://github.com/itsankoff/incident-copilot/issues/52))
 - [x] ADRs on the autonomy and trust model, and on product scope and platform seams
 
 In progress:
@@ -217,7 +218,7 @@ Planned:
 
 - [ ] The OOMKilled, stuck rollout, ImagePullBackOff, and FailedScheduling Detectors ([#55](https://github.com/itsankoff/incident-copilot/issues/55))
 - [ ] The full RCA shape with Gate 1 repair ([#50](https://github.com/itsankoff/incident-copilot/issues/50)), the settle window with re-investigation ([#53](https://github.com/itsankoff/incident-copilot/issues/53)), and past resolved Incidents as hypotheses ([#66](https://github.com/itsankoff/incident-copilot/issues/66))
-- [ ] More Evidence: `metrics`, `logs`, `changes`, and `list_workloads` ([#51](https://github.com/itsankoff/incident-copilot/issues/51), [#52](https://github.com/itsankoff/incident-copilot/issues/52)), and the GitHub MCP server ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
+- [ ] More Evidence: `metrics` and `logs` ([#51](https://github.com/itsankoff/incident-copilot/issues/51)), and the GitHub MCP server ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
 - [ ] The Executor and L2: `rollback_deployment`, `restart_pod`, and `scale_up`, approve, run, verify, and escalate, edits on a review page, and approval from Slack ([#57](https://github.com/itsankoff/incident-copilot/issues/57), [#58](https://github.com/itsankoff/incident-copilot/issues/58), [#59](https://github.com/itsankoff/incident-copilot/issues/59), [#60](https://github.com/itsankoff/incident-copilot/issues/60), [#61](https://github.com/itsankoff/incident-copilot/issues/61))
 - [ ] Runbooks as investigation guides and as the source of Advice, imported from Confluence ([#63](https://github.com/itsankoff/incident-copilot/issues/63), [#64](https://github.com/itsankoff/incident-copilot/issues/64), [#65](https://github.com/itsankoff/incident-copilot/issues/65))
 - [ ] ServiceNow ticketing ([#68](https://github.com/itsankoff/incident-copilot/issues/68))

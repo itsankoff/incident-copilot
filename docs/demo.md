@@ -198,7 +198,7 @@ With both set, `make demo` also checks for the `gh` CLI, and reads the RCA from 
 
 This demo is an early slice of incident-copilot:
 
-- Investigations use two tools, `workload_state` and `events`. Metrics, logs, and change history come later.
+- Investigations read the Kubernetes API only, with `workload_state`, `events`, `changes`, and `list_workloads`. Metrics and logs come later.
 - Claim text is not redacted yet.
 - incident-copilot proposes no remediation yet.
 

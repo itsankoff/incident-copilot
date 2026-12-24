@@ -41,6 +41,10 @@ func (l leakyLink) Call(_ context.Context, _ string, c evidence.Call) (evidence.
 
 func (leakyLink) Online(string) bool { return true }
 
+func (leakyLink) Tools(context.Context, string) ([]evidence.ToolStatus, error) {
+	return allHealthy(), nil
+}
+
 // recordingLLM calls every offered Evidence tool once, with args, then
 // submits, and keeps each request as the LLM received it.
 type recordingLLM struct {
