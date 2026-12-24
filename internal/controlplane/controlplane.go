@@ -1,9 +1,9 @@
 // Package controlplane is the Control plane's Signal path: it authenticates
 // Alerts, turns them into Signals, runs Triage, keeps Incidents in the store,
 // writes one ticket per Incident and keeps it in step with the Incident's
-// lifecycle, investigates each new Incident, and audits every step. The
-// ticket is the source of truth for human-facing state: a ticket a human
-// closed closes its Incident and stops its work.
+// lifecycle, investigates each Incident when Triage says so, and audits every
+// step. The ticket is the source of truth for human-facing state: a ticket a
+// human closed closes its Incident and stops its work.
 package controlplane
 
 import (
@@ -55,37 +55,193 @@ type Server struct {
 	logger       *slog.Logger // milestones for humans; the audit log is the record
 	now          func() time.Time
 	investigator *Investigator // nil: Incidents are not investigated
+	settle       time.Duration // from an Incident's opening to its first investigation
 
-	mu             sync.Mutex // serialises Triage over the stored Incidents
+	mu             sync.Mutex     // serialises Triage over the stored Incidents
+	ended          map[int64]bool // Incidents whose investigation ended, until that is stored
 	investigations sync.WaitGroup
 
-	workMu sync.Mutex
-	work   map[int64]*work // the running work of each Incident
+	workMu   sync.Mutex
+	work     map[int64]*work // the running work of each Incident
+	stopping bool            // set by Stop: nothing more starts
 }
 
 // work is an Incident's running investigation, which stopWork cancels.
 type work struct{ cancel context.CancelCauseFunc }
 
-func New(alertmanager signal.Adapter, st Store, tickets Ticketing, log *audit.Log, logger *slog.Logger, now func() time.Time, inv *Investigator) *Server {
-	return &Server{alertmanager: alertmanager, store: st, tickets: tickets, audit: log, logger: logger, now: now, investigator: inv,
-		work: map[int64]*work{}}
+func New(alertmanager signal.Adapter, st Store, tickets Ticketing, log *audit.Log, logger *slog.Logger, now func() time.Time, inv *Investigator, settle time.Duration) *Server {
+	return &Server{alertmanager: alertmanager, store: st, tickets: tickets, audit: log, logger: logger, now: now, investigator: inv, settle: settle,
+		ended: map[int64]bool{}, work: map[int64]*work{}}
 }
 
 // Wait returns once every investigation started so far has finished.
 func (s *Server) Wait() { s.investigations.Wait() }
 
-// SweepEvery is how often Sweep should run.
-const SweepEvery = time.Minute
+// errStopping is why Stop cancels an investigation.
+var errStopping = errors.New("the Control plane is stopping; the investigation runs again when it is back")
+
+// Stop interrupts the running investigations and returns once they have
+// stopped. Nothing starts after it: Resume, on the next start, runs again what
+// it interrupted. It does not take s.mu, which a slow ticket call can hold.
+func (s *Server) Stop() {
+	s.workMu.Lock()
+	s.stopping = true
+	for _, w := range s.work {
+		w.cancel(errStopping)
+	}
+	s.workMu.Unlock()
+	s.Wait()
+}
+
+const (
+	// SweepEvery is how often Sweep should run.
+	SweepEvery = time.Minute
+	// StartDueEvery is how often StartDue should run.
+	StartDueEvery = time.Second
+)
+
+// Resume picks up the investigations the last run of the Control plane left
+// running: a restart interrupted them, so StartDue runs them again. Call it
+// once, before Signals come in.
+func (s *Server) Resume(ctx context.Context) error {
+	if s.investigator == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	incs, err := s.store.Incidents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, inc := range incs {
+		if !inc.Investigation.Running {
+			continue
+		}
+		inc = triage.InterruptInvestigation(inc)
+		if err := s.audit.Append(s.now(), "investigation.interrupted", inc.ID, map[string]any{
+			"reason": "the Control plane restarted", "reinvestigation": inc.Investigation.Reinvestigations,
+		}); err != nil {
+			return err
+		}
+		if err := s.save(ctx, inc); err != nil {
+			return err
+		}
+		s.logger.Info("investigation.interrupted", "incident", inc.ID)
+	}
+	return nil
+}
+
+// StartDue starts every investigation whose settle window has passed, and
+// those Resume picked up. Others start with their Signal, or when the one
+// before them ends.
+func (s *Server) StartDue(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.startDue(ctx)
+}
+
+// startDue stores which investigations ended, then starts every one that is
+// due. The caller holds s.mu.
+func (s *Server) startDue(ctx context.Context) error {
+	if s.investigator == nil {
+		return nil
+	}
+	incs, err := s.store.Incidents(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	var errs []error
+	for id := range s.ended {
+		// An Incident that closed meanwhile has nothing running.
+		if i := index(incs, id); i >= 0 && incs[i].Investigation.Running {
+			inc := triage.FinishInvestigation(incs[i])
+			if err := s.save(ctx, inc); err != nil {
+				errs = append(errs, fmt.Errorf("incident %d: %w", id, err)) // the next startDue tries again
+				continue
+			}
+			incs[i] = inc
+		}
+		delete(s.ended, id)
+	}
+	for _, inc := range incs {
+		if !inc.InvestigationDue(s.settle, now) || s.isStopping() {
+			continue
+		}
+		// The ticket's state wins. When it cannot be read the investigation
+		// starts all the same: it re-reads the ticket before it posts.
+		if closed, err := s.closeIfTicketClosed(ctx, inc, now); err != nil {
+			errs = append(errs, fmt.Errorf("incident %d: %w", inc.ID, err))
+		} else if closed != nil {
+			continue
+		}
+		inc = triage.StartInvestigation(inc)
+		if err := s.save(ctx, inc); err != nil {
+			errs = append(errs, fmt.Errorf("incident %d: %w", inc.ID, err))
+			continue
+		}
+		// The investigation outlives the request that asked for it, and stops
+		// when the Incident closes.
+		s.startWork(inc.ID, func(ctx context.Context) { s.investigate(ctx, inc) })
+	}
+	return errors.Join(errs...)
+}
+
+// investigate runs inc's investigation to its end, then starts the follow-up
+// queued behind it, if any.
+func (s *Server) investigate(ctx context.Context, inc triage.Incident) {
+	err := s.investigator.Run(ctx, inc)
+	interrupted := errors.Is(context.Cause(ctx), errStopping)
+	if err != nil {
+		_ = s.audit.Append(s.now(), "investigation.failed", inc.ID, map[string]string{"error": err.Error()})
+		s.logger.Error("investigation.failed", "incident", inc.ID, "error", err.Error())
+	}
+	if interrupted {
+		return // still stored as running, so Resume runs it again
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended[inc.ID] = true
+	// ctx is cancelled when the Incident closed; the end is stored all the same.
+	if err := s.startDue(context.WithoutCancel(ctx)); err != nil {
+		s.logger.Error("start investigations: " + err.Error())
+	}
+}
+
+// save stores inc on its own.
+func (s *Server) save(ctx context.Context, inc triage.Incident) error {
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Save(ctx, inc); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Server) isStopping() bool {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	return s.stopping
+}
 
 // startWork runs fn in the background for Incident id, under a context that
-// stopWork cancels.
+// stopWork and Stop cancel. Once stopping it runs nothing: Resume picks the
+// work up.
 func (s *Server) startWork(id int64, fn func(ctx context.Context)) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	w := &work{cancel: cancel}
 	s.workMu.Lock()
+	if s.stopping {
+		s.workMu.Unlock()
+		cancel(errStopping)
+		return
+	}
 	s.work[id] = w
-	s.workMu.Unlock()
 	s.investigations.Add(1)
+	s.workMu.Unlock()
 	go func() {
 		defer s.investigations.Done()
 		fn(ctx)
@@ -254,7 +410,15 @@ func (s *Server) ingest(ctx context.Context, sig signal.Signal, now time.Time) e
 			d = triage.Triage(incs, sig, now)
 		}
 	}
-	return s.apply(ctx, incs, d, &sig, now)
+	if err := s.apply(ctx, incs, d, &sig, now); err != nil {
+		return err
+	}
+	// The Signal is stored, so a failed start is not the source's to retry:
+	// StartDue tries again.
+	if err := s.startDue(ctx); err != nil {
+		s.logger.Error("start investigations: " + err.Error())
+	}
+	return nil
 }
 
 // Sweep is the Control plane's clock-driven decision point. It re-reads the
@@ -338,6 +502,9 @@ func (s *Server) closeIfTicketClosed(ctx context.Context, inc triage.Incident, n
 // Sweep makes the same decision again. incs is what d was decided over, and
 // sig the Signal it was decided for, or nil when the decision is the Sweep's.
 func (s *Server) apply(ctx context.Context, incs []triage.Incident, d triage.Decision, sig *signal.Signal, now time.Time) error {
+	if s.investigator == nil {
+		d = triage.WithoutInvestigation(incs, d)
+	}
 	inc := d.Incident
 	decision := map[string]any{"kind": d.Kind}
 	switch {
@@ -348,6 +515,9 @@ func (s *Server) apply(ctx context.Context, incs []triage.Incident, d triage.Dec
 	}
 	if d.Reason != "" {
 		decision["reason"] = d.Reason
+	}
+	if d.Effect != "" {
+		decision["investigation"] = d.Effect
 	}
 	if inc.Outcome != "" {
 		decision["outcome"] = inc.Outcome
@@ -407,6 +577,9 @@ func (s *Server) apply(ctx context.Context, incs []triage.Incident, d triage.Dec
 		comment = "**Closing:** no activity for 24 hours since the Incident resolved. " +
 			"A later Signal for it opens a new Incident and ticket, linked to this one."
 	}
+	if d.Effect == triage.Limited {
+		comment += fmt.Sprintf("\n\nNot investigated again: this Incident is at its limit of %d re-investigations.", triage.MaxReinvestigations)
+	}
 	if comment != "" {
 		if err := s.tickets.Comment(ctx, inc.TicketRef, comment); err != nil {
 			return err
@@ -451,18 +624,8 @@ func (s *Server) apply(ctx context.Context, incs []triage.Incident, d triage.Dec
 		s.logger.Info("ticket.closed", "incident", inc.ID, "adapter", s.tickets.Name(), "ref", inc.TicketRef)
 	}
 
-	switch {
-	case d.Kind == triage.Close:
+	if d.Kind == triage.Close {
 		s.stopWork(inc.ID, fmt.Errorf("incident %d closed: %s", inc.ID, d.Reason))
-	case d.Kind == triage.Open && s.investigator != nil:
-		// The investigation outlives the request that opened the Incident,
-		// and stops when the Incident closes.
-		s.startWork(inc.ID, func(ctx context.Context) {
-			if err := s.investigator.Run(ctx, inc); err != nil {
-				_ = s.audit.Append(s.now(), "investigation.failed", inc.ID, map[string]string{"error": err.Error()})
-				s.logger.Error("investigation.failed", "incident", inc.ID, "error", err.Error())
-			}
-		})
 	}
 	return nil
 }
@@ -500,6 +663,9 @@ func (s *Server) logDecision(ctx context.Context, sig *signal.Signal, d triage.D
 	args := []any{"incident", incident, "decision", string(d.Kind)}
 	if d.Reason != "" {
 		args = append(args, "reason", d.Reason)
+	}
+	if d.Effect != "" {
+		args = append(args, "investigation", string(d.Effect))
 	}
 	s.logger.Log(ctx, level, "triage.decision", args...)
 }

@@ -30,7 +30,7 @@ reset_state() {
 }
 ```
 
-An alert on a Target that already has an Incident that is not closed joins or reopens it and starts no investigation. Use a Target with no Incident, or run `reset_state` before the deploy in step 1.
+An alert on a Target that already has an Incident that is not closed joins or reopens it, and is only a re-investigation. Use a Target with no Incident, or run `reset_state` before the deploy in step 1.
 
 ## 1. The Control plane starts with the local adapter
 
@@ -65,7 +65,7 @@ sen logs deploy/sensor | jq -c '{msg, error}' | tail -4
 
 ```sh
 fire LocalTicketCheck loadgen
-sleep 90   # group_wait, then the investigation
+sleep 120   # group_wait, the settle window, then the investigation
 milestones
 ```
 
@@ -139,7 +139,7 @@ make control-plane VERSION=github-$(date +%s)
 icp logs deploy/control-plane -c control-plane | jq -c 'select(.msg == "control plane listening") | {ticketing, repo}'
 # expect ticketing "github" and your IC_GITHUB_REPO; no local adapter warning
 fire GitHubMilestoneCheck loadgen
-sleep 90
+sleep 120
 milestones | jq -c 'select(.msg | test("ticket|rca"))'
 # expect ticket.created with adapter "github" and an issue number as ref, rca.posted, advice.posted, and ticket.ready with
 # url https://github.com/<IC_GITHUB_REPO>/issues/<ref>

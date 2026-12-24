@@ -113,12 +113,13 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	} else {
 		logger.Warn("OPENROUTER_API_KEY unset: Incidents get tickets but are not investigated")
 	}
-	cp := controlplane.New(alertmanager.New([]signal.Source{cfg.Alertmanager}), st, tickets, log, logger, time.Now, inv)
+	cp := controlplane.New(alertmanager.New([]signal.Source{cfg.Alertmanager}), st, tickets, log, logger, time.Now, inv, cfg.SettleWindow)
 	hub.Signals = cp.SensorSignal
-	// Deferred after the store and audit log, so it runs before they close: an
-	// investigation in flight finishes (within its time budget, unless the pod
-	// is killed first), though its Evidence queries fail once the hub stops.
-	defer cp.Wait()
+	// Deferred after the store and audit log, so it runs before they close.
+	defer cp.Stop()
+	if err := cp.Resume(ctx); err != nil {
+		return err
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/link/", hub.Handler())
@@ -135,21 +136,9 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	errc := make(chan error, 3)
 	go func() { errc <- srv.ListenAndServe() }()
 	go func() { errc <- debug.ListenAndServe() }()
-	go func() {
-		// Expiry, idle closes, and tickets closed by a human are noticed here.
-		t := time.NewTicker(controlplane.SweepEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if err := cp.Sweep(ctx); err != nil {
-					logger.Error("sweep: " + err.Error())
-				}
-			}
-		}
-	}()
+	// Expiry, idle closes, and tickets closed by a human are noticed here.
+	go every(ctx, controlplane.SweepEvery, logger, "sweep", cp.Sweep)
+	go every(ctx, controlplane.StartDueEvery, logger, "start investigations", cp.StartDue)
 	hubDone := make(chan struct{})
 	go func() {
 		defer close(hubDone)
@@ -167,10 +156,29 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 	}
+	// First, so that an investigation is interrupted, to run again after the
+	// restart, rather than finished without the Evidence the hub no longer serves.
+	cp.Stop()
 	<-hubDone // releases held polls, which Shutdown would otherwise wait for
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return errors.Join(srv.Shutdown(shutdown), debug.Shutdown(shutdown))
+}
+
+// every calls fn every d until ctx is cancelled, and logs its errors as name.
+func every(ctx context.Context, d time.Duration, logger *slog.Logger, name string, fn func(context.Context) error) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := fn(ctx); err != nil {
+				logger.Error(name + ": " + err.Error())
+			}
+		}
+	}
 }
 
 func runSensor(ctx context.Context, logger *slog.Logger) error {

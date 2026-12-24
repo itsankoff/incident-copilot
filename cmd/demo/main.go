@@ -264,8 +264,8 @@ func kubectl(ctx context.Context, kubeContext string, args ...string) ([]byte, e
 }
 
 // resetState offers a clean Control plane state on a re-run: an Incident
-// from an earlier run would still own orders, so the fault would join it and
-// not be investigated again.
+// from an earlier run would still own orders, so the fault would join it, on
+// its ticket, and count towards its limit of re-investigations.
 func (r *runner) resetState(ctx context.Context) error {
 	icp := func(args ...string) error {
 		_, err := kubectl(ctx, cpCtx, append([]string{"-n", "incident-copilot"}, args...)...)
@@ -275,9 +275,9 @@ func (r *runner) resetState(ctx context.Context) error {
 		return nil // the first run: there is no state yet
 	}
 	r.ui.Note("The Control plane still holds the Incidents of an earlier run. The fault would join the open Incident about",
-		"orders instead of opening a new one, and a joined Incident is not investigated again.")
+		"orders instead of opening a new one, and an Incident is re-investigated at most 3 times.")
 	if !r.ui.Ask("Start the Control plane from a clean state? This deletes the demo's Incidents, local tickets, and audit log.", true) {
-		r.ui.Note("Keeping the state: expect the fault to join the earlier Incident, with no new RCA.")
+		r.ui.Note("Keeping the state: expect the fault to join the earlier Incident, with any new RCA on its ticket.")
 		return nil
 	}
 	r.ui.Status("deleting the Control plane's state")

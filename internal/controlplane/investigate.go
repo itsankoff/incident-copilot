@@ -143,7 +143,8 @@ type investigation struct {
 }
 
 // Run investigates inc, runs Gate 1 on the answer, and comments the RCA on
-// inc's ticket. When ctx is cancelled, because the Incident closed, it stops,
+// inc's ticket. When ctx is cancelled, because the Incident closed or the
+// Control plane is stopping, it stops,
 // audits the cause, and writes nothing to the ticket. It returns only audit
 // and ticketing failures.
 func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
@@ -151,7 +152,9 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 	if inc.Target == nil {
 		// The Evidence tools read a Target; with none there is nothing to read.
 		const reason = "the Incident has no Target"
-		if err := v.audit.Append(start, "investigation.skipped", inc.ID, map[string]string{"reason": reason}); err != nil {
+		if err := v.audit.Append(start, "investigation.skipped", inc.ID, map[string]any{
+			"reason": reason, "reinvestigation": inc.Investigation.Reinvestigations,
+		}); err != nil {
 			return err
 		}
 		v.logger.Info("investigation.skipped", "incident", inc.ID, "reason", reason)
@@ -159,7 +162,7 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 	}
 	if err := v.audit.Append(start, "investigation.started", inc.ID, map[string]any{
 		"model": v.model, "promptVersion": PromptVersion, "budget": v.budget,
-		"tools": toolNames(evidenceTools),
+		"tools": toolNames(evidenceTools), "reinvestigation": inc.Investigation.Reinvestigations,
 	}); err != nil {
 		return err
 	}

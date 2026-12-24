@@ -51,6 +51,9 @@ var columns = []string{
 	`ALTER TABLE incidents ADD COLUMN open_since TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE incidents ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE incidents ADD COLUMN recurrence_of INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE incidents ADD COLUMN investigation_pending INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE incidents ADD COLUMN investigation_running INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE incidents ADD COLUMN reinvestigations INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE members ADD COLUMN end_outcome TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE members ADD COLUMN ended_at TEXT NOT NULL DEFAULT ''`,
 }
@@ -90,7 +93,7 @@ const triageable = `state != 'closed' OR id IN (SELECT MAX(id) FROM incidents WH
 // and the latest closed one per Target or key.
 func (s *Store) Incidents(ctx context.Context) ([]triage.Incident, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, target, key, opened_at, ticket_ref, state, outcome,
-		open_since, updated_at, recurrence_of FROM incidents WHERE `+triageable+` ORDER BY id`)
+		open_since, updated_at, recurrence_of, investigation_pending, investigation_running, reinvestigations FROM incidents WHERE `+triageable+` ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +104,8 @@ func (s *Store) Incidents(ctx context.Context) ([]triage.Incident, error) {
 		var target sql.NullString
 		var opened, since, updated string
 		if err := rows.Scan(&inc.ID, &target, &inc.Key, &opened, &inc.TicketRef, &inc.State, &inc.Outcome,
-			&since, &updated, &inc.RecurrenceOf); err != nil {
+			&since, &updated, &inc.RecurrenceOf, &inc.Investigation.Pending, &inc.Investigation.Running,
+			&inc.Investigation.Reinvestigations); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -179,8 +183,10 @@ func (t *Tx) Save(ctx context.Context, inc triage.Incident) (int64, error) {
 			return 0, err
 		}
 	}
-	if _, err := t.tx.ExecContext(ctx, `UPDATE incidents SET state = ?, outcome = ?, open_since = ?, updated_at = ? WHERE id = ?`,
-		string(inc.State), string(inc.Outcome), formatTime(inc.OpenSince), formatTime(inc.UpdatedAt), id); err != nil {
+	if _, err := t.tx.ExecContext(ctx, `UPDATE incidents SET state = ?, outcome = ?, open_since = ?, updated_at = ?,
+		investigation_pending = ?, investigation_running = ?, reinvestigations = ? WHERE id = ?`,
+		string(inc.State), string(inc.Outcome), formatTime(inc.OpenSince), formatTime(inc.UpdatedAt),
+		inc.Investigation.Pending, inc.Investigation.Running, inc.Investigation.Reinvestigations, id); err != nil {
 		return 0, err
 	}
 	for _, m := range inc.Members {

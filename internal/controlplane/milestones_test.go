@@ -94,6 +94,9 @@ func TestAnIncidentsMilestonesAreLoggedOnceInOrder(t *testing.T) {
 		"investigation.finished", "rca.posted",
 		"remediation.skipped", "advice.posted", "ticket.ready", // no Executor is linked, so no Actions are offered
 		"signal.received", "triage.decision", "ticket.commented",
+		// the re-investigation: the LLM, then submit_rca
+		"investigation.started", "investigation.step", "investigation.step", "investigation.finished", "rca.posted",
+		"remediation.skipped", "advice.posted", "ticket.ready",
 	}
 	if strings.Join(got, " ") != strings.Join(order, " ") {
 		t.Fatalf("milestones:\n %q\nwant\n %q", got, order)
@@ -105,7 +108,7 @@ func TestAnIncidentsMilestonesAreLoggedOnceInOrder(t *testing.T) {
 	}
 
 	want(t, lines[0], map[string]any{"source": "alertmanager/prod-am", "name": "KubePodCrashLooping", "target": "prod/demo/Deployment/orders"})
-	want(t, lines[1], map[string]any{"decision": "open"})
+	want(t, lines[1], map[string]any{"decision": "open", "investigation": "first"})
 	want(t, lines[2], map[string]any{"adapter": "fake", "ref": "1", "kind": "incident"})
 	want(t, lines[3], map[string]any{"model": "openrouter/free"})
 	if b, ok := lines[3]["budget"].(map[string]any); !ok || b["steps"] != float64(4) || b["tokens"] != float64(100_000) || b["time"] != "1m0s" {
@@ -124,7 +127,7 @@ func TestAnIncidentsMilestonesAreLoggedOnceInOrder(t *testing.T) {
 	want(t, lines[12], map[string]any{"ref": "1", "level": "L1"})
 	want(t, lines[13], map[string]any{"ref": "1", "url": "https://tickets.example/1"})
 	want(t, lines[14], map[string]any{"name": "OrdersErrorRate"})
-	want(t, lines[15], map[string]any{"decision": "join"})
+	want(t, lines[15], map[string]any{"decision": "join", "investigation": "again"})
 	want(t, lines[16], map[string]any{"adapter": "fake", "ref": "1", "kind": "join"})
 
 	// Names and counts only: no Evidence, model text, or Alert annotations,
