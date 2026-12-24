@@ -187,9 +187,11 @@ func (r *runner) setupKey() error {
 	}
 	if env["IC_GITHUB_REPO"] != "" && env["IC_GITHUB_TOKEN"] != "" {
 		ui.OK("Tickets go to GitHub Issues in " + env["IC_GITHUB_REPO"] + ", because .env.demo sets IC_GITHUB_REPO")
+	} else if env["IC_SERVICENOW_URL"] != "" {
+		ui.OK("Tickets go to ServiceNow at " + env["IC_SERVICENOW_URL"] + ", because .env.demo sets IC_SERVICENOW_URL")
 	} else {
 		ui.OK("Tickets go to the Control plane's local ticket page")
-		ui.Note("Local ticketing is for the demo only. In production, incident-copilot writes to GitHub Issues (ServiceNow is planned).")
+		ui.Note("Local ticketing is for the demo only. In production, incident-copilot writes to GitHub Issues or ServiceNow.")
 	}
 	return nil
 }

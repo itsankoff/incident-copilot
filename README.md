@@ -18,7 +18,7 @@ One command sets up two local Kubernetes clusters, rolls out a broken change, an
 make demo            # or make demo F=oom
 ```
 
-`make demo` checks the prerequisites and offers to install what is missing, asking first. It asks for the OpenRouter key if `.env.demo` has none. Tickets go to a local ticket page that the Control plane serves. That page is for the demo only: in production, incident-copilot writes to GitHub Issues. The first run takes about 15 minutes, most of it starting the clusters, and a run on existing clusters takes about 5.
+`make demo` checks the prerequisites and offers to install what is missing, asking first. It asks for the OpenRouter key if `.env.demo` has none. Tickets go to a local ticket page that the Control plane serves. That page is for the demo only: in production, incident-copilot writes to GitHub Issues or ServiceNow. The first run takes about 15 minutes, most of it starting the clusters, and a run on existing clusters takes about 5.
 
 | `F=` | The broken rollout of `orders` | It fires |
 |---|---|---|
@@ -87,7 +87,7 @@ MCP servers are always called through incident-copilot's own client, behind read
 | **Evidence ledger** | What is affected, what was checked and is healthy, what changed for another reason, and what was not checked |
 | **Gaps** | Sources that were unavailable |
 
-Every field is made of claims that cite the tool calls behind them. A claim with no evidence is labelled as such, and it caps the confidence at `low`. Ticketing is behind an adapter interface. Production uses **GitHub Issues**, and **ServiceNow** is planned ([#68](https://github.com/itsankoff/incident-copilot/issues/68)).
+Every field is made of claims that cite the tool calls behind them. A claim with no evidence is labelled as such, and it caps the confidence at `low`. Ticketing is behind an adapter interface. Production uses **GitHub Issues** or **ServiceNow**.
 
 ## Trust model
 
@@ -146,8 +146,12 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | `IC_ALERTMANAGER_TOKEN` | required | Bearer token that Alertmanager sends. During rotation, two comma-separated tokens, both valid |
 | `IC_ALERTMANAGER_LOCATION` | required | Location (cluster name) of every Target resolved from its Alerts |
 | `IC_GITHUB_API_URL` | `https://api.github.com` | GitHub REST API base URL |
-| `IC_GITHUB_REPO` | unset | `owner/name` of the repository that gets one issue per Incident. Set it with `IC_GITHUB_TOKEN`, or leave both unset for the local ticketing adapter, for demos only |
+| `IC_GITHUB_REPO` | unset | `owner/name` of the repository that gets one issue per Incident. Set it with `IC_GITHUB_TOKEN`, or configure ServiceNow instead. With neither, the Control plane uses the local ticketing adapter, for demos only |
 | `IC_GITHUB_TOKEN` | unset | Token allowed to create issues and comments in `IC_GITHUB_REPO` |
+| `IC_SERVICENOW_URL` | unset | The ServiceNow instance that gets one incident per Incident, such as `https://acme.service-now.com`. Set it with the next two, and leave `IC_GITHUB_REPO` and `IC_GITHUB_TOKEN` unset |
+| `IC_SERVICENOW_USER` | unset | ServiceNow account, used with basic authentication, that may read, create, and update incidents |
+| `IC_SERVICENOW_CREDENTIAL` | unset | The name of the environment variable that holds that account's password, never the password |
+| `IC_SERVICENOW_CLOSE_CODE` | `No resolution provided` | Resolution code of an incident that incident-copilot closes. The choices differ between instances |
 | `IC_LOCATIONS` | unset | Control plane: comma-separated `name:environment:token` entries, one per Location. A Sensor whose Location is not listed is refused |
 | `OPENROUTER_API_KEY` | unset | Control plane: OpenRouter API key for the RCA loop. Unset, Incidents get tickets but are not investigated |
 | `IC_LLM_MODEL` | `openrouter/free` | Control plane: model the RCA loop asks for. With `openrouter/free` each answer may come from another free model; the audit log records which |
@@ -163,9 +167,13 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | `IC_EXECUTOR_LOCATION` | required (Executor) | Location this Executor serves |
 | `IC_EXECUTOR_TOKEN` | required (Executor) | The token `IC_LOCATIONS` holds for this Location: the link stand-in authenticates a Location, not a role |
 
-For the local demo, `.env.demo` (gitignored, with [`.env.demo.example`](.env.demo.example) as its template) holds the secrets, and `make control-plane` turns it into the `incident-copilot-env` Secret in `ic-control-plane`. Without `IC_GITHUB_REPO` and `IC_GITHUB_TOKEN`, the Control plane starts with the local ticketing adapter, which is for demo purposes only: it keeps tickets next to its state and shows them, read-only, at `/tickets` on its HTTP port, and it logs that it did.
+For the local demo, `.env.demo` (gitignored, with [`.env.demo.example`](.env.demo.example) as its template) holds the secrets, and `make control-plane` turns it into the `incident-copilot-env` Secret in `ic-control-plane`. Without GitHub or ServiceNow settings, the Control plane starts with the local ticketing adapter, which is for demo purposes only: it keeps tickets next to its state and shows them, read-only, at `/tickets` on its HTTP port, and it logs that it did.
 
-To check the whole path against a real GitHub repository, follow the manual test in [`docs/manual-tests/github-issues.md`](docs/manual-tests/github-issues.md).
+To check the whole path against a real GitHub repository, follow the manual test in [`docs/manual-tests/github-issues.md`](docs/manual-tests/github-issues.md). For ServiceNow, follow [`docs/manual-tests/servicenow.md`](docs/manual-tests/servicenow.md).
+
+### ServiceNow
+
+Each Incident is one record in the `incident` table. Updates are work notes, which the caller does not see. When a human moves the incident to Resolved, Closed, or Canceled, its Incident closes and all work on it stops. When incident-copilot closes a ticket, it moves the incident to Resolved, and ServiceNow closes it by its own rules. Nothing is approved through ServiceNow: a `/approve` work note is ignored.
 
 ### Kill switch
 
@@ -220,7 +228,7 @@ Planned:
 - [ ] More Evidence: `metrics`, `logs`, `changes`, and `list_workloads` ([#51](https://github.com/itsankoff/incident-copilot/issues/51), [#52](https://github.com/itsankoff/incident-copilot/issues/52)), and the GitHub MCP server ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
 - [ ] The Executor and L2: `rollback_deployment`, `restart_pod`, and `scale_up`, approve, run, verify, and escalate, edits on a review page, and approval from Slack ([#57](https://github.com/itsankoff/incident-copilot/issues/57), [#58](https://github.com/itsankoff/incident-copilot/issues/58), [#59](https://github.com/itsankoff/incident-copilot/issues/59), [#60](https://github.com/itsankoff/incident-copilot/issues/60), [#61](https://github.com/itsankoff/incident-copilot/issues/61))
 - [ ] Runbooks as investigation guides and as the source of Advice, imported from Confluence ([#63](https://github.com/itsankoff/incident-copilot/issues/63), [#64](https://github.com/itsankoff/incident-copilot/issues/64), [#65](https://github.com/itsankoff/incident-copilot/issues/65))
-- [ ] ServiceNow ticketing ([#68](https://github.com/itsankoff/incident-copilot/issues/68))
+- [x] ServiceNow ticketing ([#68](https://github.com/itsankoff/incident-copilot/issues/68))
 - [ ] More fault scenarios ([#69](https://github.com/itsankoff/incident-copilot/issues/69)), the evaluation harness ([#70](https://github.com/itsankoff/incident-copilot/issues/70)), and replaying an investigation with a new model or prompt ([#67](https://github.com/itsankoff/incident-copilot/issues/67))
 - [ ] A quick-start install ([#71](https://github.com/itsankoff/incident-copilot/issues/71)), and a Bicep/Terraform module to deploy the demo onto AKS
 

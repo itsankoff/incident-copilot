@@ -68,6 +68,62 @@ func TestLoadConfigGitHub(t *testing.T) {
 	}
 }
 
+func serviceNow() map[string]string {
+	env := required()
+	env["IC_SERVICENOW_URL"], env["IC_SERVICENOW_USER"] = "https://acme.service-now.com/", "copilot"
+	env["IC_SERVICENOW_CREDENTIAL"], env["SN_PASSWORD"] = "SN_PASSWORD", "hunter2:x"
+	return env
+}
+
+// The configuration names the variable that holds the password, never the
+// password itself.
+func TestLoadConfigServiceNow(t *testing.T) {
+	env := serviceNow()
+	cfg, err := LoadConfig(envMap(env))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	want := ServiceNow{URL: "https://acme.service-now.com", User: "copilot", Password: "hunter2:x", CloseCode: "No resolution provided"}
+	if cfg.ServiceNow == nil || *cfg.ServiceNow != want {
+		t.Errorf("ServiceNow = %+v, want %+v", cfg.ServiceNow, want)
+	}
+
+	env["IC_SERVICENOW_CLOSE_CODE"], env["IC_SERVICENOW_URL"] = "Solved (Permanently)", "http://127.0.0.1:9000"
+	if cfg, err = LoadConfig(envMap(env)); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got := *cfg.ServiceNow; got.CloseCode != "Solved (Permanently)" || got.URL != "http://127.0.0.1:9000" {
+		t.Errorf("ServiceNow = %+v", got)
+	}
+
+	if cfg, err = LoadConfig(envMap(required())); err != nil || cfg.ServiceNow != nil {
+		t.Errorf("ServiceNow = %+v, %v, want nil when unset", cfg.ServiceNow, err)
+	}
+}
+
+func TestLoadConfigServiceNowErrors(t *testing.T) {
+	for _, tt := range []struct{ name, key, value, want string }{
+		{"no URL", "IC_SERVICENOW_URL", "", "IC_SERVICENOW_URL, IC_SERVICENOW_USER, and IC_SERVICENOW_CREDENTIAL: set all three"},
+		{"no user", "IC_SERVICENOW_USER", "", "IC_SERVICENOW_URL, IC_SERVICENOW_USER, and IC_SERVICENOW_CREDENTIAL: set all three"},
+		{"no credential", "IC_SERVICENOW_CREDENTIAL", "", "IC_SERVICENOW_URL, IC_SERVICENOW_USER, and IC_SERVICENOW_CREDENTIAL: set all three"},
+		{"the password itself", "IC_SERVICENOW_CREDENTIAL", "pasted-password", "IC_SERVICENOW_CREDENTIAL: want the name of"},
+		{"an unset variable", "SN_PASSWORD", "", "IC_SERVICENOW_CREDENTIAL: want the name of"},
+		{"cleartext", "IC_SERVICENOW_URL", "http://acme.service-now.com", "IC_SERVICENOW_URL: want"},
+		{"no scheme", "IC_SERVICENOW_URL", "acme.service-now.com", "IC_SERVICENOW_URL: want"},
+		{"credential in the URL", "IC_SERVICENOW_URL", "https://u:pasted-password@acme.service-now.com", "IC_SERVICENOW_URL: want"},
+		{"GitHub too", "IC_GITHUB_REPO", "o/r", "choose one ticketing system"},
+	} {
+		env := serviceNow()
+		env[tt.key] = tt.value
+		_, err := LoadConfig(envMap(env))
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: error %v, want %q", tt.name, err, tt.want)
+		} else if strings.Contains(err.Error(), "pasted-password") {
+			t.Errorf("%s: the password is in the error: %v", tt.name, err)
+		}
+	}
+}
+
 func TestLoadConfigErrors(t *testing.T) {
 	for key := range required() {
 		t.Run("missing "+key, func(t *testing.T) {

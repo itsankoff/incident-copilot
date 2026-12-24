@@ -56,7 +56,7 @@ flowchart LR
 
 Nothing connects into `ic-target`. Alertmanager sends alerts out to the Control plane, and the Sensor dials out to it. The full topology, with namespaces and networking, is in [`docs/design/demo-environment.md`](design/demo-environment.md).
 
-**Tickets** go to a local ticket page that the Control plane serves at `/tickets`. `make demo` forwards a local port to it, usually http://localhost:8080/tickets. Local ticketing is for the demo only. In production, incident-copilot writes to GitHub Issues, and ServiceNow is planned ([#68](https://github.com/itsankoff/incident-copilot/issues/68)). To see the demo's tickets in GitHub instead, see [GitHub Issues instead of local tickets](#github-issues-instead-of-local-tickets).
+**Tickets** go to a local ticket page that the Control plane serves at `/tickets`. `make demo` forwards a local port to it, usually http://localhost:8080/tickets. Local ticketing is for the demo only. In production, incident-copilot writes to GitHub Issues or ServiceNow. To see the demo's tickets in GitHub instead, see [GitHub Issues instead of local tickets](#github-issues-instead-of-local-tickets).
 
 ## What make demo does
 

@@ -1,8 +1,8 @@
 // Package localtickets is the demo's ticketing adapter: the Control plane keeps
 // each ticket and its comments in SQLite and shows them on a read-only page,
 // so the demo needs no GitHub repository or token. It is for demo purposes
-// only; production uses GitHub Issues, and ServiceNow is planned (#68). A
-// ticket reference is the ticket's number.
+// only; production uses GitHub Issues or ServiceNow. A ticket reference is the
+// ticket's number.
 package localtickets
 
 import (
@@ -66,6 +66,9 @@ func (t *Tickets) Name() string { return "local" }
 
 // URL is ticket ref's page, relative to the Control plane's address.
 func (t *Tickets) URL(ref string) string { return "/tickets/" + ref }
+
+// Mention names ticket ref as its page does.
+func (t *Tickets) Mention(ref string) string { return "#" + ref }
 
 // Create stores a ticket and returns its number.
 func (t *Tickets) Create(ctx context.Context, title, body string) (string, error) {
@@ -265,7 +268,7 @@ code { background: #eff1f3; border-radius: 4px; padding: 0 .25rem; }
 </style>
 </head>
 <body>
-<p class="demo"><strong>Demo only.</strong> These tickets come from incident-copilot's local ticketing adapter, which is for demo purposes only. Production uses GitHub Issues; ServiceNow is planned (#68).</p>
+<p class="demo"><strong>Demo only.</strong> These tickets come from incident-copilot's local ticketing adapter, which is for demo purposes only. Production uses GitHub Issues or ServiceNow.</p>
 {{- with .Ticket}}
 <p><a href="/tickets">All tickets</a></p>
 <h1>{{.Title}} <span style="color:#59636e">#{{.Ref}}</span></h1>

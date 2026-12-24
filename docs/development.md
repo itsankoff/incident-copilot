@@ -75,6 +75,7 @@ The design of the environment, including the faults and the alerts, is in [`docs
 - [`make-demo.md`](manual-tests/make-demo.md): `make demo`, from the bootstrap to an RCA
 - [`two-cluster-demo.md`](manual-tests/two-cluster-demo.md): the two clusters, from an alert to a ticket
 - [`github-issues.md`](manual-tests/github-issues.md): tickets in a real GitHub repository
+- [`servicenow.md`](manual-tests/servicenow.md): tickets in a real ServiceNow instance
 - [`ingest-hardening.md`](manual-tests/ingest-hardening.md): the Control plane's intake bounds
 - [`sensor-link.md`](manual-tests/sensor-link.md): the Sensor link and its Evidence queries
 
