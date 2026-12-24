@@ -87,8 +87,7 @@ type Decision struct {
 	Incident Incident
 	Member   Member
 	Reason   string
-
-	Investigation Effect
+	Effect   Effect
 }
 
 // Triage decides what s does to incs: every Incident that is not closed, at
@@ -115,7 +114,7 @@ func Triage(incs []Incident, s signal.Signal, now time.Time) Decision {
 				inc.RecurrenceOf = old.ID
 			}
 		}
-		return Decision{Kind: Open, Incident: inc, Member: m, Investigation: First}
+		return Decision{Kind: Open, Incident: inc, Member: m, Effect: First}
 	}
 
 	inc := clone(incs[i])
@@ -143,7 +142,7 @@ func Triage(incs []Incident, s signal.Signal, now time.Time) Decision {
 	}
 	d := Decision{Kind: kind, Member: m}
 	if episode || kind == Reopen {
-		d.Investigation = reinvestigate(&inc)
+		d.Effect = reinvestigate(&inc)
 	}
 	d.Incident = inc
 	return d

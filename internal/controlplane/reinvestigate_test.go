@@ -3,10 +3,12 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,7 +54,13 @@ func (m *stepLLM) brief(t *testing.T) string {
 // settling starts a Control plane on dir with model and settle window settle.
 func settling(t *testing.T, dir string, tickets *fakeTickets, model llm.Client, settle time.Duration) *harness {
 	t.Helper()
-	return startSettling(t, dir, tickets, prodAndStaging(), nil, func(_ *store.Store, log *audit.Log, tickets Ticketing, logger *slog.Logger, now func() time.Time) *Investigator {
+	return settlingOn(t, dir, tickets, model, settle, nil)
+}
+
+// settlingOn is settling with wrap between the Control plane and its store.
+func settlingOn(t *testing.T, dir string, tickets *fakeTickets, model llm.Client, settle time.Duration, wrap func(*store.Store) Store) *harness {
+	t.Helper()
+	return startSettling(t, dir, tickets, prodAndStaging(), wrap, func(_ *store.Store, log *audit.Log, tickets Ticketing, logger *slog.Logger, now func() time.Time) *Investigator {
 		ev := NewEvidence([]Location{{Name: "prod", Environment: "production", Token: "x"}}, &fakeLink{}, log, now)
 		return NewInvestigator(model, "openrouter/free", testBudget, ev, Remediation{}, tickets, log, logger, now)
 	}, settle)
@@ -237,6 +245,69 @@ func TestARestartRunsTheInterruptedInvestigationAgain(t *testing.T) {
 				t.Errorf("investigations %v, want the first twice, then 3 re-investigations", s)
 			}
 		})
+	}
+}
+
+// flakyStore refuses changes while broken.
+type flakyStore struct {
+	*store.Store
+	broken atomic.Bool
+}
+
+func (f *flakyStore) Begin(ctx context.Context) (*store.Tx, error) {
+	if f.broken.Load() {
+		return nil, errors.New("disk full")
+	}
+	return f.Store.Begin(ctx)
+}
+
+func TestAnInvestigationWhoseEndIsNotStoredDoesNotBlockTheNext(t *testing.T) {
+	model, flaky := newStepLLM(), &flakyStore{}
+	h := settlingOn(t, t.TempDir(), &fakeTickets{}, model, 0, func(st *store.Store) Store { flaky.Store = st; return flaky })
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+	model.brief(t)
+	flaky.broken.Store(true)
+	model.release <- struct{}{}
+	h.cp.Wait()
+	flaky.broken.Store(false)
+
+	h.send(tokenProd, alert("JoinA", "JoinA", orders))
+	model.brief(t)
+	model.release <- struct{}{}
+	h.cp.Wait()
+	if s := started(t, h.auditLog()); len(s) != 2 || s[1] != 1 {
+		t.Errorf("investigations %v, want the first and one re-investigation", s)
+	}
+}
+
+func TestStopInterruptsWhileATicketCallHangs(t *testing.T) {
+	tickets, model := &fakeTickets{}, newStepLLM()
+	h := settling(t, t.TempDir(), tickets, model, 0)
+	h.send(tokenProd, alert("KubePodCrashLooping", "aaa", orders))
+	model.brief(t)
+
+	hanging, answer := make(chan struct{}), make(chan struct{})
+	tickets.mu.Lock()
+	tickets.onState = func() { hanging <- struct{}{}; <-answer }
+	tickets.mu.Unlock()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		h.post("Bearer "+tokenProd, payload(alert("JoinA", "JoinA", orders)))
+	}()
+	<-hanging
+	stopped := make(chan struct{})
+	go func() { h.cp.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Error("Stop waited for the ticketing system")
+	}
+	close(answer)
+	<-sent
+	<-stopped
+	if n := len(ofType(h.auditLog(), "investigation.cancelled")); n != 1 {
+		t.Errorf("%d investigation.cancelled, want 1", n)
 	}
 }
 

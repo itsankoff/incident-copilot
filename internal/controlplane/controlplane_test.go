@@ -44,6 +44,7 @@ type fakeTickets struct {
 	retitled []ticket          // title changes, without a body
 	closed   map[string]string // ref to close reason, by anyone
 	fail     bool
+	onState  func() // called before each State answers
 }
 
 // closeByHuman closes ticket ref with reason, as a human would.
@@ -57,6 +58,12 @@ func (f *fakeTickets) closeByHuman(ref, reason string) {
 }
 
 func (f *fakeTickets) State(_ context.Context, ref string) (bool, string, error) {
+	f.mu.Lock()
+	hook := f.onState
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail {

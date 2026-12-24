@@ -136,35 +136,9 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	errc := make(chan error, 3)
 	go func() { errc <- srv.ListenAndServe() }()
 	go func() { errc <- debug.ListenAndServe() }()
-	go func() {
-		// Expiry, idle closes, and tickets closed by a human are noticed here.
-		t := time.NewTicker(controlplane.SweepEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if err := cp.Sweep(ctx); err != nil {
-					logger.Error("sweep: " + err.Error())
-				}
-			}
-		}
-	}()
-	go func() {
-		t := time.NewTicker(controlplane.StartDueEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if err := cp.StartDue(ctx); err != nil {
-					logger.Error("start investigations: " + err.Error())
-				}
-			}
-		}
-	}()
+	// Expiry, idle closes, and tickets closed by a human are noticed here.
+	go every(ctx, controlplane.SweepEvery, logger, "sweep", cp.Sweep)
+	go every(ctx, controlplane.StartDueEvery, logger, "start investigations", cp.StartDue)
 	hubDone := make(chan struct{})
 	go func() {
 		defer close(hubDone)
@@ -189,6 +163,22 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return errors.Join(srv.Shutdown(shutdown), debug.Shutdown(shutdown))
+}
+
+// every calls fn every d until ctx is cancelled, and logs its errors as name.
+func every(ctx context.Context, d time.Duration, logger *slog.Logger, name string, fn func(context.Context) error) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := fn(ctx); err != nil {
+				logger.Error(name + ": " + err.Error())
+			}
+		}
+	}
 }
 
 func runSensor(ctx context.Context, logger *slog.Logger) error {

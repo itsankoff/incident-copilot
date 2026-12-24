@@ -58,8 +58,8 @@ func (p *player) wantStarted(want ...int) {
 
 func (p *player) wantDoes(d Decision, want Effect) {
 	p.t.Helper()
-	if d.Investigation != want {
-		p.t.Fatalf("%s: investigation %q, want %q", d.Kind, d.Investigation, want)
+	if d.Effect != want {
+		p.t.Fatalf("%s: investigation %q, want %q", d.Kind, d.Effect, want)
 	}
 }
 
@@ -117,8 +117,8 @@ func TestInvestigations(t *testing.T) {
 			p.at(settle, none)
 			p.finish(time.Minute)
 			p.wantDoes(p.at(2*time.Minute, resolved(crash)), "")
-			if d := p.at(3*time.Minute, crashAt(3*time.Minute)); d.Kind != Join || d.Investigation != Again {
-				p.t.Fatalf("decision %q %q, want a join that re-investigates", d.Kind, d.Investigation)
+			if d := p.at(3*time.Minute, crashAt(3*time.Minute)); d.Kind != Join || d.Effect != Again {
+				p.t.Fatalf("decision %q %q, want a join that re-investigates", d.Kind, d.Effect)
 			}
 			p.wantStarted(0, 1)
 		}},
@@ -127,8 +127,8 @@ func TestInvestigations(t *testing.T) {
 			p.at(settle, none)
 			p.finish(time.Minute)
 			p.at(2*time.Minute, resolved(crash))
-			if d := p.at(time.Hour, crashAt(time.Hour)); d.Kind != Reopen || d.Investigation != Again {
-				p.t.Fatalf("decision %q %q, want a reopen that re-investigates", d.Kind, d.Investigation)
+			if d := p.at(time.Hour, crashAt(time.Hour)); d.Kind != Reopen || d.Effect != Again {
+				p.t.Fatalf("decision %q %q, want a reopen that re-investigates", d.Kind, d.Effect)
 			}
 			p.wantStarted(0, 1)
 		}},
@@ -141,8 +141,8 @@ func TestInvestigations(t *testing.T) {
 				p.wantDoes(p.at(at, crashAt(at)), Again)
 				p.finish(at + time.Minute)
 			}
-			if d := p.at(4*time.Hour, crashAt(4*time.Hour)); d.Kind != Join || d.Investigation != Limited {
-				p.t.Fatalf("decision %q %q, want a join at the limit", d.Kind, d.Investigation)
+			if d := p.at(4*time.Hour, crashAt(4*time.Hour)); d.Kind != Join || d.Effect != Limited {
+				p.t.Fatalf("decision %q %q, want a join at the limit", d.Kind, d.Effect)
 			}
 			p.wantStarted(0, 1, 2, 3)
 		}},
@@ -151,8 +151,8 @@ func TestInvestigations(t *testing.T) {
 			p.at(settle, none)
 			p.wantDoes(p.at(time.Minute, crash), "")
 			p.finish(2 * time.Minute)
-			if d := p.at(5*time.Minute, crash); d.Kind != Repeat || d.Investigation != "" {
-				p.t.Fatalf("decision %q %q, want a plain repeat", d.Kind, d.Investigation)
+			if d := p.at(5*time.Minute, crash); d.Kind != Repeat || d.Effect != "" {
+				p.t.Fatalf("decision %q %q, want a plain repeat", d.Kind, d.Effect)
 			}
 			p.wantStarted(0)
 		}},
@@ -164,8 +164,8 @@ func TestInvestigations(t *testing.T) {
 			for _, d := range Tick(p.incs, t0.Add(11*time.Minute)) {
 				p.apply(d)
 			}
-			if d := p.at(12*time.Minute, crash); d.Kind != Join || d.Investigation != "" {
-				p.t.Fatalf("decision %q %q, want a join that investigates nothing", d.Kind, d.Investigation)
+			if d := p.at(12*time.Minute, crash); d.Kind != Join || d.Effect != "" {
+				p.t.Fatalf("decision %q %q, want a join that investigates nothing", d.Kind, d.Effect)
 			}
 			p.wantStarted(0)
 		}},

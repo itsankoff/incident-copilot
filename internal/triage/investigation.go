@@ -44,6 +44,21 @@ func reinvestigate(inc *Incident) Effect {
 	return Again
 }
 
+// WithoutInvestigation is d, decided over incs, when nothing investigates:
+// nothing waits or counts.
+func WithoutInvestigation(incs []Incident, d Decision) Decision {
+	if d.Effect == "" {
+		return d
+	}
+	d.Effect, d.Incident.Investigation = "", Investigation{}
+	for _, inc := range incs {
+		if inc.ID == d.Incident.ID {
+			d.Incident.Investigation = inc.Investigation
+		}
+	}
+	return d
+}
+
 // InvestigationDue reports whether inc's pending investigation starts now: the
 // first one the settle window after inc opened, a re-investigation at once,
 // and neither while another runs.
