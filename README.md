@@ -133,7 +133,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 
 ## Configuration
 
-`incident-copilot -role control-plane` reads its configuration from environment variables. It serves the Alertmanager webhook at `/webhook/alertmanager`, and Alertmanager must send `Authorization: Bearer <IC_ALERTMANAGER_TOKEN>`. It also serves the Sensor link at `/link/`. `incident-copilot -role sensor` dials out to it; `make sensor` deploys one into `ic-target`. `incident-copilot -role executor` dials out the same way and advertises its Actions, `rollback_deployment` for now; `make executor` deploys one into `ic-target`. The Control plane offers an advertised Action only when it matches the declaration in its own code exactly. It runs no Action yet (#57), so every Advice is shown at L1 in the ticket, with the steps to carry out by hand and the reason for each cap.
+`incident-copilot -role control-plane` reads its configuration from environment variables. It serves the Alertmanager webhook at `/webhook/alertmanager`, and Alertmanager must send `Authorization: Bearer <IC_ALERTMANAGER_TOKEN>`. It also serves the Sensor link at `/link/`. `incident-copilot -role sensor` dials out to it; `make sensor` deploys one into `ic-target`. `incident-copilot -role executor` dials out the same way and advertises its Actions, `rollback_deployment` for now; `make executor` deploys one into `ic-target`. It can run a single step: it audits its intent first, checks the Target version and the preconditions on fresh state, applies the Action, and waits for its mechanical check ([manual test](docs/manual-tests/executor-rollback.md)). The Control plane offers an advertised Action only when it matches the declaration in its own code exactly. It sends the Executor no steps yet (#58), so every Advice is shown at L1 in the ticket, with the steps to carry out by hand and the reason for each cap.
 
 ### Environment variables
 
@@ -141,7 +141,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 |---|---|---|
 | `IC_LISTEN_ADDR` | `:8080` | HTTP listen address |
 | `IC_STATE_PATH` | `incident-copilot.db` | SQLite file holding Incidents, ticket references, and the kill switch |
-| `IC_AUDIT_PATH` | `audit.jsonl` | Hash-chained audit log |
+| `IC_AUDIT_PATH` | `audit.jsonl` | Control plane, Executor: this role's own hash-chained audit log. It must survive restarts |
 | `IC_ALERTMANAGER_INSTANCE` | required | Name of the Alertmanager Signal source, the prefix of every Signal key |
 | `IC_ALERTMANAGER_TOKEN` | required | Bearer token that Alertmanager sends. During rotation, two comma-separated tokens, both valid |
 | `IC_ALERTMANAGER_LOCATION` | required | Location (cluster name) of every Target resolved from its Alerts |
@@ -155,7 +155,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | `IC_RCA_MAX_TOKENS` | `100000` | Control plane: input plus output tokens per loop |
 | `IC_RCA_TIMEOUT` | `5m` | Control plane: wall-clock budget per loop |
 | `IC_ENVIRONMENT_CEILINGS` | unset | Control plane: comma-separated `environment:level` entries, the autonomy ceiling of each Environment (`L0` to `L3`; this version stops at L2). An Environment not listed is treated as `production`. Unset or unparseable, every ceiling is L1 |
-| `IC_DEBUG_ADDR` | `127.0.0.1:8081` | Control plane: unauthenticated debug listener for Evidence queries, Location status, and the kill switch. Keep it on loopback |
+| `IC_DEBUG_ADDR` | `127.0.0.1:8081` | Control plane: unauthenticated debug listener for Evidence queries, Location status, and the kill switch. Keep it on loopback. Executor: unset, so there is none. Set to a loopback address, it runs steps sent by hand **with no approval**, for testing only |
 | `IC_SENSOR_LOCATION` | required (Sensor) | Location this Sensor serves |
 | `IC_CONTROL_PLANE_URL` | required (Sensor, Executor) | Control plane address the Sensor or Executor dials |
 | `IC_SENSOR_TOKEN` | required (Sensor) | The token `IC_LOCATIONS` holds for this Location |
@@ -204,6 +204,7 @@ Done:
 - [x] Incident lifecycle: resolve, expire, close, reopen, and recurrence ([#45](https://github.com/itsankoff/incident-copilot/issues/45))
 - [x] Redaction and untrusted-data framing for every LLM call ([#49](https://github.com/itsankoff/incident-copilot/issues/49))
 - [x] L1 Advice in the ticket, checked by Gate 1 and capped by Decide and the kill switch, with an Executor that advertises its Actions ([#56](https://github.com/itsankoff/incident-copilot/issues/56))
+- [x] The Executor runs `rollback_deployment` when sent a single step, with a Preview and its own write-ahead audit log ([#57](https://github.com/itsankoff/incident-copilot/issues/57))
 - [x] Local demo ticketing and readable Incident milestone logs ([#89](https://github.com/itsankoff/incident-copilot/issues/89))
 - [x] The CrashLoopBackOff Detector in the Sensor ([#54](https://github.com/itsankoff/incident-copilot/issues/54))
 - [x] One-command local demo, `make demo` ([#90](https://github.com/itsankoff/incident-copilot/issues/90), PR [#82](https://github.com/itsankoff/incident-copilot/pull/82))
@@ -218,7 +219,7 @@ Planned:
 - [ ] The OOMKilled, stuck rollout, ImagePullBackOff, and FailedScheduling Detectors ([#55](https://github.com/itsankoff/incident-copilot/issues/55))
 - [ ] The full RCA shape with Gate 1 repair ([#50](https://github.com/itsankoff/incident-copilot/issues/50)), the settle window with re-investigation ([#53](https://github.com/itsankoff/incident-copilot/issues/53)), and past resolved Incidents as hypotheses ([#66](https://github.com/itsankoff/incident-copilot/issues/66))
 - [ ] More Evidence: `metrics`, `logs`, `changes`, and `list_workloads` ([#51](https://github.com/itsankoff/incident-copilot/issues/51), [#52](https://github.com/itsankoff/incident-copilot/issues/52)), and the GitHub MCP server ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
-- [ ] The Executor and L2: `rollback_deployment`, `restart_pod`, and `scale_up`, approve, run, verify, and escalate, edits on a review page, and approval from Slack ([#57](https://github.com/itsankoff/incident-copilot/issues/57), [#58](https://github.com/itsankoff/incident-copilot/issues/58), [#59](https://github.com/itsankoff/incident-copilot/issues/59), [#60](https://github.com/itsankoff/incident-copilot/issues/60), [#61](https://github.com/itsankoff/incident-copilot/issues/61))
+- [ ] L2 and more Actions: `restart_pod` and `scale_up`, approve, run, verify, and escalate, edits on a review page, and approval from Slack ([#58](https://github.com/itsankoff/incident-copilot/issues/58), [#59](https://github.com/itsankoff/incident-copilot/issues/59), [#60](https://github.com/itsankoff/incident-copilot/issues/60), [#61](https://github.com/itsankoff/incident-copilot/issues/61))
 - [ ] Runbooks as investigation guides and as the source of Advice, imported from Confluence ([#63](https://github.com/itsankoff/incident-copilot/issues/63), [#64](https://github.com/itsankoff/incident-copilot/issues/64), [#65](https://github.com/itsankoff/incident-copilot/issues/65))
 - [ ] ServiceNow ticketing ([#68](https://github.com/itsankoff/incident-copilot/issues/68))
 - [ ] More fault scenarios ([#69](https://github.com/itsankoff/incident-copilot/issues/69)), the evaluation harness ([#70](https://github.com/itsankoff/incident-copilot/issues/70)), and replaying an investigation with a new model or prompt ([#67](https://github.com/itsankoff/incident-copilot/issues/67))

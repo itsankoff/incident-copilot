@@ -7,11 +7,10 @@ import (
 )
 
 // RollbackDeployment rolls a Deployment back exactly one revision (ADR 0003
-// D2). It is declared only: running it, its preconditions, Preview, and check
-// are #57. The bound "exactly one revision back" needs the Deployment's
-// current revision, so it is the precondition revision_is_one_back, checked
-// on fresh state; revision pins the revision that step expects to return to.
-// By hand, rollout undo without --to-revision goes exactly one back.
+// D2). The bound "exactly one revision back" needs the Deployment's current
+// revision, so it is the precondition revision_is_one_back, checked on fresh
+// state; revision pins the revision that step expects to return to. By hand,
+// rollout undo without --to-revision goes exactly one back.
 var RollbackDeployment = action.Declaration{
 	Name:        "rollback_deployment",
 	Description: "Roll a Deployment back to its previous ReplicaSet revision, exactly one revision back.",
@@ -24,7 +23,10 @@ var RollbackDeployment = action.Declaration{
 	Preconditions: []string{"previous_revision_exists", "revision_is_one_back"},
 	Preview:       "pod_template_diff",
 	Check:         "rollout_complete",
-	ByHand:        "kubectl -n {namespace} rollout undo deployment/{name}",
+	// Kubernetes itself calls a rollout stuck after 10 minutes by default. A
+	// rollback returns to pods that already ran here, so it gets half of that.
+	CheckTimeoutSeconds: 300,
+	ByHand:              "kubectl -n {namespace} rollout undo deployment/{name}",
 }
 
 // Actions are the Actions a Kubernetes Location's Executor offers.

@@ -1,13 +1,15 @@
-// Package executor is the Executor role: it dials out to the Control plane and
-// advertises the Actions its Location offers. It is the only role that will
-// change state (#57); it never calls an LLM and has no access to ticketing
-// (ADR 0003 D1). In this version it runs nothing.
+// Package executor is the Executor role: it dials out to the Control plane,
+// advertises the Actions its Location offers, and runs them one step at a
+// time. It is the only role that changes state; it never calls an LLM and has
+// no access to ticketing (ADR 0003 D1). The link does not carry steps yet
+// (#58), so for now they come only from its debug listener.
 package executor
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"time"
 
 	"github.com/itsankoff/incident-copilot/internal/action"
@@ -18,6 +20,8 @@ type Config struct {
 	Location        string
 	ControlPlaneURL string
 	Token           string
+	AuditPath       string // hash-chained JSONL, the Executor's own chain
+	DebugAddr       string // loopback only, "" for none: see Steps.DebugHandler
 }
 
 // LoadConfig builds a Config from environment variables read through getenv.
@@ -26,6 +30,14 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	for key, v := range map[string]string{"IC_EXECUTOR_LOCATION": cfg.Location, "IC_CONTROL_PLANE_URL": cfg.ControlPlaneURL, "IC_EXECUTOR_TOKEN": cfg.Token} {
 		if v == "" {
 			return Config{}, fmt.Errorf("%s: required", key)
+		}
+	}
+	if cfg.AuditPath = getenv("IC_AUDIT_PATH"); cfg.AuditPath == "" {
+		cfg.AuditPath = "audit.jsonl"
+	}
+	if cfg.DebugAddr = getenv("IC_DEBUG_ADDR"); cfg.DebugAddr != "" {
+		if a, err := netip.ParseAddrPort(cfg.DebugAddr); err != nil || !a.Addr().IsLoopback() {
+			return Config{}, fmt.Errorf("IC_DEBUG_ADDR: want a loopback address such as 127.0.0.1:8081, got %q", cfg.DebugAddr)
 		}
 	}
 	return cfg, nil

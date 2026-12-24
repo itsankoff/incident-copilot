@@ -1,6 +1,5 @@
 // Command incident-copilot is the incident responder. One binary runs one of
-// three roles: control-plane, sensor, or executor. The executor only
-// advertises its Actions so far; it runs none of them yet.
+// three roles: control-plane, sensor, or executor.
 package main
 
 import (
@@ -9,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	ossignal "os/signal"
@@ -192,7 +192,33 @@ func runExecutor(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	actions, err := kubernetes.InClusterActions()
+	if err != nil {
+		return err
+	}
+	log, err := audit.Open(cfg.AuditPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Close() }()
+	steps := executor.NewSteps(cfg.Location, actions, log, time.Now)
+	if cfg.DebugAddr != "" {
+		l, err := net.Listen("tcp", cfg.DebugAddr)
+		if err != nil {
+			return err
+		}
+		logger.Warn("IC_DEBUG_ADDR set: steps sent to the debug listener run with no approval", "addr", cfg.DebugAddr)
+		srv := &http.Server{Handler: steps.DebugHandler(ctx), ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = srv.Serve(l) }()
+		// Deferred after the audit log, so a step in flight writes its result
+		// before the log closes.
+		defer func() {
+			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutdown)
+		}()
+	}
 	logger.Info("executor dialing", "location", cfg.Location, "controlPlane", cfg.ControlPlaneURL)
-	executor.New(link.NewClient(cfg.ControlPlaneURL, cfg.Location, cfg.Token), kubernetes.Actions(), logger).Run(ctx)
+	executor.New(link.NewClient(cfg.ControlPlaneURL, cfg.Location, cfg.Token), steps.Catalog(), logger).Run(ctx)
 	return nil
 }

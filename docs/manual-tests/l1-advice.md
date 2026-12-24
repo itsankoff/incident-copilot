@@ -64,9 +64,8 @@ advice() { # INCIDENT: the Advice comment on that Incident's ticket
 sen logs deploy/executor | head -1 | jq -r .msg       # expect "executor dialing"
 audit | jq -c 'select(.type | startswith("executor.")) | [.seq, .type, .data]'
 # expect: executor.online {"location":"ic-target","actions":["rollback_deployment"]}
-kubectl --context kind-ic-target -n incident-copilot get pod -l app.kubernetes.io/name=executor \
-  -o jsonpath='{.items[0].spec.automountServiceAccountToken}{"\n"}'
-# expect false: the Executor runs nothing yet, so it holds no Kubernetes credentials
+sen get deploy executor -o json | jq '[.spec.template.spec.containers[0].env[].name] | index("IC_DEBUG_ADDR")'
+# expect null: no debug listener, so nothing can send the Executor a step yet (#58)
 ```
 
 ## 3. A real fault gets an RCA and L1 Advice

@@ -24,6 +24,8 @@ type Declaration struct {
 	Preconditions []string `json:"preconditions"`
 	Preview       string   `json:"preview"`
 	Check         string   `json:"check"`
+	// CheckTimeoutSeconds is how long Check may take to pass.
+	CheckTimeoutSeconds int `json:"checkTimeoutSeconds"`
 	// ByHand is how a human carries the Action out, with {namespace}, {name},
 	// and {<argument>} standing for the Target's and the step's values.
 	ByHand string `json:"byHand"`
@@ -36,6 +38,21 @@ type Arg struct {
 	Type        string `json:"type"` // integer is the only type so far
 	Minimum     int64  `json:"minimum"`
 	Maximum     int64  `json:"maximum"`
+}
+
+// Preview is the before and after of what a step will change, worked out from
+// the Target's state at TargetVersion.
+type Preview struct {
+	TargetVersion string        `json:"targetVersion"`
+	Fields        []FieldChange `json:"fields"`
+}
+
+// FieldChange is one changed field. Before or After is absent when the field
+// is.
+type FieldChange struct {
+	Path   string          `json:"path"` // a JSON Pointer into the Target
+	Before json.RawMessage `json:"before,omitempty"`
+	After  json.RawMessage `json:"after,omitempty"`
 }
 
 // Accepts reports whether the Action works on a Target of kind.

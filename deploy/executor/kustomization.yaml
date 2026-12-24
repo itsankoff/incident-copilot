@@ -3,7 +3,7 @@
 # generates the incident-copilot-executor Secret.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: incident-copilot
+# No namespace here: it would move the Role out of the namespace it grants.
 resources:
   - namespace.yaml
   - executor.yaml
