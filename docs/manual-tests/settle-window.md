@@ -148,3 +148,7 @@ make clear
 ```
 
 Close the issues the run created, or keep them as a record.
+
+## Last run
+
+Not run on the clusters yet: Docker was down when the change was made (2026-12-24, build `147c7de`). Steps 2 to 7 are covered only by unit tests with fakes, plus one local run of the real binary, with no clusters or GitHub, that checked the settle window and that a stopped and a killed Control plane run the interrupted investigation again. No RCA was completed in that run.
