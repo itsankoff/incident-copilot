@@ -31,7 +31,8 @@ var patterns = []*regexp.Regexp{
 	// the length may change, so a looser bound misses fewer.
 	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}`),
 	// Pre-signed URLs: S3, GCS, Azure SAS (GitHub job-log links), CloudFront.
-	regexp.MustCompile(`(?i)[?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|signature|sig)=([^&#\s"'<>]+)`),
+	// The separator may still be encoded, as in JSON or HTML quoted inside text.
+	regexp.MustCompile(`(?i)(?:[?&]|\\u0026|&amp;)(?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|signature|sig)=([^&#\s"'<>]+)`),
 	// The password in a URL's user info, such as a connection string. The user
 	// may be empty, as in redis://:password@host.
 	regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]*:([^/\s@]+)@`),

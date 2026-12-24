@@ -82,7 +82,7 @@ type stepFailure struct {
 func gate1Advice(a Advice, inc triage.Incident, offered map[string][]action.Declaration, rca *RCA, ledger []ledgerEntry) []stepFailure {
 	claims := map[string]bool{}
 	if rca != nil {
-		for _, c := range append(slices.Clone(rca.Summary), rca.Confidence.Claims...) {
+		for _, c := range rca.claims() {
 			claims[c.ID] = true
 		}
 	}
@@ -292,6 +292,7 @@ func (v *Investigator) advise(ctx context.Context, inc triage.Incident, rca *RCA
 		}
 		v.logger.Info("remediation.skipped", "incident", inc.ID, "reason", skip)
 	} else {
+		tools := v.evidence.sensorToolset(inc.Target.Location)
 		names := map[string][]string{}
 		for ex, cat := range offered {
 			for _, d := range cat {
@@ -300,7 +301,7 @@ func (v *Investigator) advise(ctx context.Context, inc triage.Incident, rca *RCA
 		}
 		if err := v.audit.Append(v.now(), "remediation.started", inc.ID, map[string]any{
 			"model": v.model, "promptVersion": AdvicePromptVersion, "budget": v.budget,
-			"tools": toolNames(evidenceTools), "offered": names,
+			"tools": toolNames(tools.specs), "offered": names,
 		}); err != nil {
 			return err
 		}
@@ -308,7 +309,7 @@ func (v *Investigator) advise(ctx context.Context, inc triage.Incident, rca *RCA
 		var submitted Advice
 		r, err := v.loop(ctx, inc, loopSpec{
 			promptVersion: AdvicePromptVersion, system: advicePrompt, brief: adviceBrief(inc, rca, conf, rcaLedger, offered),
-			submit: submitAdviceSpec, submission: "Advice", milestone: "remediation", nudge: "Call submit_advice with your Advice.",
+			tools: tools, submit: submitAdviceSpec, submission: "Advice", milestone: "remediation", nudge: "Call submit_advice with your Advice.",
 			accept: func(arguments string) error {
 				var a Advice
 				if err := json.Unmarshal([]byte(arguments), &a); err != nil {

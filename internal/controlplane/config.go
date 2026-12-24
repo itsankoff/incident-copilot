@@ -23,6 +23,8 @@ type Config struct {
 	Locations    []Location
 	Policy       Policy // autonomy ceilings per Environment
 	DebugAddr    string // loopback only: see Evidence.DebugHandler
+	// EvidenceSources are as configured; NewSources validates and audits them.
+	EvidenceSources []EvidenceSource
 }
 
 // Location is one watched place, its Environment, and the static token its
@@ -108,6 +110,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	var err error
 	if cfg.Locations, err = parseLocations(getenv("IC_LOCATIONS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.EvidenceSources, err = parseEvidenceSources(getenv("IC_EVIDENCE_SOURCES"), getenv); err != nil {
 		return Config{}, err
 	}
 	cfg.Policy = parsePolicy(getenv("IC_ENVIRONMENT_CEILINGS"))

@@ -24,6 +24,7 @@ import (
 	"github.com/itsankoff/incident-copilot/internal/kubernetes"
 	"github.com/itsankoff/incident-copilot/internal/link"
 	"github.com/itsankoff/incident-copilot/internal/localtickets"
+	"github.com/itsankoff/incident-copilot/internal/mcpclient"
 	"github.com/itsankoff/incident-copilot/internal/openrouter"
 	"github.com/itsankoff/incident-copilot/internal/sensor"
 	"github.com/itsankoff/incident-copilot/internal/signal"
@@ -100,6 +101,14 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	}
 	hub := link.NewHub(tokens, log, time.Now)
 	ev := controlplane.NewEvidence(cfg.Locations, hub, log, time.Now)
+	if len(cfg.EvidenceSources) > 0 {
+		ev.Sources, err = controlplane.NewSources(cfg.EvidenceSources, cfg.Locations, func(s controlplane.EvidenceSource) controlplane.MCPServer {
+			return mcpclient.New(s.URL, s.Token, s.ReadOnlyFlags)
+		}, log, time.Now)
+		if err != nil {
+			return err
+		}
+	}
 
 	var inv *controlplane.Investigator
 	model := ""

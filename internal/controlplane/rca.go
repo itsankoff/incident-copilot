@@ -5,11 +5,42 @@ import (
 	"slices"
 )
 
-// RCA is the thin root-cause analysis: a summary and a confidence, each made
-// of Claims. The full schema is #50.
+// RCA is the thin root-cause analysis: a summary, the change that introduced
+// the problem, and a confidence, each made of Claims. The full schema is #50.
 type RCA struct {
-	Summary    []Claim    `json:"summary"`
-	Confidence Confidence `json:"confidence"`
+	Summary      []Claim       `json:"summary"`
+	IntroducedBy *IntroducedBy `json:"introduced_by,omitempty"` // nil when the model did not look
+	Confidence   Confidence    `json:"confidence"`
+}
+
+// claims is every Claim of r, repeats included.
+func (r *RCA) claims() []Claim {
+	out := slices.Clone(r.Summary)
+	if r.IntroducedBy != nil {
+		out = append(out, r.IntroducedBy.Claims...)
+	}
+	return append(out, r.Confidence.Claims...)
+}
+
+// ChangeType is the kind of change an IntroducedBy names.
+type ChangeType string
+
+const (
+	RolloutRevision ChangeType = "rollout_revision"
+	Commit          ChangeType = "commit"
+	PullRequest     ChangeType = "pull_request"
+	ConfigDiff      ChangeType = "config_diff"
+	Image           ChangeType = "image"
+	NoneFound       ChangeType = "none_found" // looked, and found no change that explains it
+)
+
+var changeTypes = []ChangeType{RolloutRevision, Commit, PullRequest, ConfigDiff, Image, NoneFound}
+
+// IntroducedBy is the change that introduced the problem.
+type IntroducedBy struct {
+	Type   ChangeType `json:"type"`
+	Ref    string     `json:"ref"` // the revision, commit, pull request, diff, or image; "" for none_found
+	Claims []Claim    `json:"claims"`
 }
 
 type Confidence struct {
@@ -49,7 +80,7 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 	for _, e := range ledger {
 		ok[e.Ref.CallID] = e.OK
 	}
-	all := append(append([]Claim{}, r.Summary...), r.Confidence.Claims...)
+	all := r.claims()
 	ids := map[string]Claim{}
 	for _, c := range all {
 		if _, dup := ids[c.ID]; !dup {
@@ -93,6 +124,20 @@ func gate1(r *RCA, ledger []ledgerEntry) []gateFailure {
 		}
 		if c.Kind != Observed && c.Kind != Inferred {
 			fail(c, "kind %q is neither observed nor inferred", c.Kind)
+		}
+	}
+	if ib := r.IntroducedBy; ib != nil {
+		field := func(format string, args ...any) {
+			out = append(out, gateFailure{"", fmt.Sprintf(format, args...)})
+		}
+		if !slices.Contains(changeTypes, ib.Type) {
+			field("introduced_by type %q is not one of %v", ib.Type, changeTypes)
+		}
+		if (ib.Type == NoneFound) != (ib.Ref == "") {
+			field("introduced_by type %q does not fit its ref %q", ib.Type, ib.Ref)
+		}
+		if len(ib.Claims) == 0 {
+			field("introduced_by has no claims")
 		}
 	}
 	switch r.Confidence.Level {

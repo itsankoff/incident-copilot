@@ -68,3 +68,17 @@ type Tool interface {
 	Name() string
 	Run(ctx context.Context, q Query) (json.RawMessage, error)
 }
+
+// Listing is what an MCP server says it offers.
+type Listing struct {
+	Instructions string
+	Tools        []ServerTool
+}
+
+// ServerTool is one tool of an MCP server, in the server's own words.
+type ServerTool struct {
+	Name        string
+	Description string
+	Schema      json.RawMessage // JSON Schema of the arguments
+	ReadOnly    bool            // the server's own hint
+}
