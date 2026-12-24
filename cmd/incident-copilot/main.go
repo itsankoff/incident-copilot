@@ -178,11 +178,11 @@ func runSensor(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tools, detectors, err := kubernetes.InCluster(cfg.Location, cfg.Namespaces)
+	tools, detectors, err := kubernetes.InCluster(cfg.Location, cfg.Namespaces, cfg.DetectorsOff)
 	if err != nil {
 		return err
 	}
-	logger.Info("sensor dialing", "location", cfg.Location, "controlPlane", cfg.ControlPlaneURL, "namespaces", cfg.Namespaces)
+	logger.Info("sensor dialing", "location", cfg.Location, "controlPlane", cfg.ControlPlaneURL, "namespaces", cfg.Namespaces, "detectorsOff", cfg.DetectorsOff)
 	sensor.New(link.NewClient(cfg.ControlPlaneURL, cfg.Location, cfg.Token), tools, detectors, logger).Run(ctx)
 	return nil
 }

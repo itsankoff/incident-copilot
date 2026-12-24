@@ -3,6 +3,8 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	metadatafake "k8s.io/client-go/metadata/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/itsankoff/incident-copilot/internal/sensor"
 	"github.com/itsankoff/incident-copilot/internal/signal"
 )
 
@@ -121,12 +124,27 @@ func (a *api) remove(name string) {
 	}
 }
 
-func (a *api) detector() *CrashLoop {
-	return NewCrashLoop(a.pods, a.meta, "ic-target", []string{"demo"})
+func (a *api) detector() sensor.Detector { return a.only("CrashLoopBackOff") }
+
+// severities holds every Detector and its severity.
+var severities = map[string]signal.Severity{
+	"CrashLoopBackOff": signal.Critical, "OOMKilled": signal.Critical,
+	"StuckRollout": signal.Warning, "ImagePullBackOff": signal.Warning, "FailedScheduling": signal.Warning,
+}
+
+// only is the Detector name, the others turned off.
+func (a *api) only(name string) sensor.Detector {
+	a.t.Helper()
+	off := slices.DeleteFunc(slices.Collect(maps.Keys(severities)), func(n string) bool { return n == name })
+	ds, err := Detectors(a.pods, a.meta, "ic-target", []string{"demo"}, off)
+	if err != nil || len(ds) != 1 {
+		a.t.Fatalf("%d Detectors (err %v), want only %s", len(ds), err, name)
+	}
+	return ds[0]
 }
 
 // check runs d at t0+at and returns what changed, one line per Signal.
-func check(t *testing.T, d *CrashLoop, at time.Duration) []string {
+func check(t *testing.T, d sensor.Detector, at time.Duration) []string {
 	t.Helper()
 	sigs, err := d.Check(context.Background(), t0.Add(at))
 	if err != nil {
@@ -134,7 +152,7 @@ func check(t *testing.T, d *CrashLoop, at time.Duration) []string {
 	}
 	var out []string
 	for _, s := range sigs {
-		if s.Name != "CrashLoopBackOff" || s.Severity != signal.Critical || s.Target == nil || s.Key != "detector:CrashLoopBackOff/"+s.Target.String() {
+		if s.Severity != severities[s.Name] || s.Target == nil || s.Key != "detector:"+s.Name+"/"+s.Target.String() {
 			t.Errorf("malformed Signal %+v", s)
 		}
 		line := fmt.Sprintf("%s %s since %s", s.Status, s.Target, s.StartsAt.Sub(t0))

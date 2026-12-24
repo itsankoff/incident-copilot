@@ -160,6 +160,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | `IC_CONTROL_PLANE_URL` | required (Sensor, Executor) | Control plane address the Sensor or Executor dials |
 | `IC_SENSOR_TOKEN` | required (Sensor) | The token `IC_LOCATIONS` holds for this Location |
 | `IC_SENSOR_NAMESPACES` | required (Sensor) | Comma-separated namespaces the Sensor's Detectors watch |
+| `IC_SENSOR_DETECTORS_OFF` | unset | Sensor: comma-separated Detectors to turn off, of `CrashLoopBackOff`, `OOMKilled`, `StuckRollout`, `ImagePullBackOff`, and `FailedScheduling`. Unset, all run. An unknown name stops the Sensor at startup |
 | `IC_EXECUTOR_LOCATION` | required (Executor) | Location this Executor serves |
 | `IC_EXECUTOR_TOKEN` | required (Executor) | The token `IC_LOCATIONS` holds for this Location: the link stand-in authenticates a Location, not a role |
 
@@ -206,6 +207,7 @@ Done:
 - [x] L1 Advice in the ticket, checked by Gate 1 and capped by Decide and the kill switch, with an Executor that advertises its Actions ([#56](https://github.com/itsankoff/incident-copilot/issues/56))
 - [x] Local demo ticketing and readable Incident milestone logs ([#89](https://github.com/itsankoff/incident-copilot/issues/89))
 - [x] The CrashLoopBackOff Detector in the Sensor ([#54](https://github.com/itsankoff/incident-copilot/issues/54))
+- [x] The OOMKilled, stuck rollout, ImagePullBackOff, and FailedScheduling Detectors ([#55](https://github.com/itsankoff/incident-copilot/issues/55))
 - [x] One-command local demo, `make demo` ([#90](https://github.com/itsankoff/incident-copilot/issues/90), PR [#82](https://github.com/itsankoff/incident-copilot/pull/82))
 - [x] ADRs on the autonomy and trust model, and on product scope and platform seams
 
@@ -215,7 +217,6 @@ In progress:
 
 Planned:
 
-- [ ] The OOMKilled, stuck rollout, ImagePullBackOff, and FailedScheduling Detectors ([#55](https://github.com/itsankoff/incident-copilot/issues/55))
 - [ ] The full RCA shape with Gate 1 repair ([#50](https://github.com/itsankoff/incident-copilot/issues/50)), the settle window with re-investigation ([#53](https://github.com/itsankoff/incident-copilot/issues/53)), and past resolved Incidents as hypotheses ([#66](https://github.com/itsankoff/incident-copilot/issues/66))
 - [ ] More Evidence: `metrics`, `logs`, `changes`, and `list_workloads` ([#51](https://github.com/itsankoff/incident-copilot/issues/51), [#52](https://github.com/itsankoff/incident-copilot/issues/52)), and the GitHub MCP server ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
 - [ ] The Executor and L2: `rollback_deployment`, `restart_pod`, and `scale_up`, approve, run, verify, and escalate, edits on a review page, and approval from Slack ([#57](https://github.com/itsankoff/incident-copilot/issues/57), [#58](https://github.com/itsankoff/incident-copilot/issues/58), [#59](https://github.com/itsankoff/incident-copilot/issues/59), [#60](https://github.com/itsankoff/incident-copilot/issues/60), [#61](https://github.com/itsankoff/incident-copilot/issues/61))

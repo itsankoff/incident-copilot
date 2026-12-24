@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/itsankoff/incident-copilot/internal/link"
 	"github.com/itsankoff/incident-copilot/internal/sensor"
 	"github.com/itsankoff/incident-copilot/internal/signal"
+	"github.com/itsankoff/incident-copilot/internal/triage"
 )
 
 // detected is a Detector that reports its Signals once.
@@ -113,6 +115,67 @@ func TestAlertAndDetectorSignalOnOneDeploymentAreOneIncident(t *testing.T) {
 			if detector.Source.Instance != "prod" || detector.Key != "detector:CrashLoopBackOff/prod/demo/Deployment/orders" ||
 				!detector.ReceivedAt.Equal(h.now) || len(detector.Raw) == 0 {
 				t.Errorf("audited Detector Signal: source %v key %q receivedAt %v raw %d bytes", detector.Source, detector.Key, detector.ReceivedAt, len(detector.Raw))
+			}
+		})
+	}
+}
+
+// A restarted Sensor rebuilds what is firing with a new startsAt. That
+// continues the episode, so the Incident still ends as resolved.
+func TestASensorRestartKeepsTheEpisode(t *testing.T) {
+	h := newHarness(t, t.TempDir(), &fakeTickets{})
+	sig := crashLoopAt("prod")
+	send := func(at time.Duration, status signal.Status, startsAt time.Time) {
+		h.now = t0.Add(at)
+		sig.Status, sig.StartsAt = status, startsAt
+		h.detect("prod", sig)
+		if err := h.cp.Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rebuilt := t0.Add(6 * time.Minute)
+	send(0, signal.Firing, t0)
+	send(6*time.Minute, signal.Firing, rebuilt) // after a restart
+	send(11*time.Minute, signal.Firing, rebuilt)
+	send(16*time.Minute, signal.Firing, rebuilt)
+	send(17*time.Minute, signal.Resolved, rebuilt)
+
+	incs, err := h.store.Incidents(context.Background())
+	if err != nil || len(incs) != 1 {
+		t.Fatalf("Incidents %+v (err %v), want one", incs, err)
+	}
+	if inc := incs[0]; len(inc.Members) != 1 || inc.State != triage.StateResolved || inc.Outcome != triage.OutcomeResolved {
+		t.Errorf("%d members, state %q, outcome %q, want 1, resolved, resolved", len(inc.Members), inc.State, inc.Outcome)
+	}
+}
+
+func TestEveryDetectorSignalIsAudited(t *testing.T) {
+	for _, name := range []string{"CrashLoopBackOff", "OOMKilled", "StuckRollout", "ImagePullBackOff", "FailedScheduling"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, t.TempDir(), &fakeTickets{})
+			sig := crashLoopAt("prod")
+			sig.Name = name
+			h.detect("prod", sig)
+			h.now = t0.Add(time.Minute)
+			sig.Status = signal.Resolved
+			h.detect("prod", sig)
+
+			var got []string
+			for _, e := range h.auditLog() {
+				var d struct{ Key, Status string }
+				if err := json.Unmarshal(e.Data, &d); err != nil {
+					t.Fatal(err)
+				}
+				if e.Type == "signal.received" {
+					got = append(got, d.Key+" "+d.Status)
+				}
+			}
+			key := "detector:" + name + "/prod/demo/Deployment/orders"
+			if want := []string{key + " firing", key + " resolved"}; !slices.Equal(got, want) {
+				t.Errorf("audited %q, want %q", got, want)
+			}
+			if n := len(ofType(h.auditLog(), "triage.decision")); n != 2 {
+				t.Errorf("%d triage.decision, want 2", n)
 			}
 		})
 	}

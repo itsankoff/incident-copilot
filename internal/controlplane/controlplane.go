@@ -181,7 +181,7 @@ func (s *Server) intake(a signal.Adapter) http.HandlerFunc {
 // receivedAt.
 func (s *Server) SensorSignal(w http.ResponseWriter, r *http.Request, location string) {
 	now := s.now()
-	ref := signal.SourceRef{Kind: "sensor", Instance: location}
+	ref := signal.SourceRef{Kind: signal.SensorKind, Instance: location}
 	body, ok := s.readBody(w, r, ref, now)
 	if !ok {
 		return

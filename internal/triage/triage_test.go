@@ -124,3 +124,22 @@ func TestTriageResolvedForUnknownKeyIsDropped(t *testing.T) {
 		t.Errorf("known key: %s %q, want a resolve", d.Kind, d.Reason)
 	}
 }
+
+// Only a restarted Sensor sends a new startsAt for a key that still fires; an
+// Alertmanager's new startsAt is a new episode.
+func TestTriageADetectorsFiringEpisodeSurvivesANewStartsAt(t *testing.T) {
+	for kind, want := range map[string]Kind{"sensor": Repeat, "alertmanager": Join} {
+		s := sig("k", "OOMKilled", orders, t0)
+		s.Source.Kind = kind
+		inc := Incident{ID: 1, Target: orders, State: StateOpen, Members: []Member{member(s, t0)}}
+		s.StartsAt = t0.Add(time.Minute)
+
+		d := Triage([]Incident{inc}, s, t0.Add(time.Minute))
+		if d.Kind != want {
+			t.Errorf("%s: %s, want %s", kind, d.Kind, want)
+		}
+		if kind == "sensor" && (!d.Member.StartsAt.Equal(t0) || !d.Member.LastSeen.Equal(t0.Add(time.Minute))) {
+			t.Errorf("startsAt %s last seen %s, want the first startsAt and a new last-seen", d.Member.StartsAt, d.Member.LastSeen)
+		}
+	}
+}

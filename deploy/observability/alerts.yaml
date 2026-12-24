@@ -1,4 +1,4 @@
-# Workload alerts for the five problems the built-in Detectors will cover
+# Workload alerts for the five problems the built-in Detectors cover
 # (ADR 0002 D5), on kube-state-metrics. `make observability` applies this.
 #
 # Every alert names its Deployment Target: pod-level metrics carry only `pod`,

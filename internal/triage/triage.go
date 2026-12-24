@@ -115,7 +115,12 @@ func Triage(incs []Incident, s signal.Signal, now time.Time) Decision {
 
 	inc := clone(incs[i])
 	kind := Join
-	j := slices.IndexFunc(inc.Members, func(old Member) bool { return old.Key == s.Key && old.StartsAt.Equal(s.StartsAt) })
+	j := slices.IndexFunc(inc.Members, func(old Member) bool {
+		// A Sensor keeps no state, so after a restart it rebuilds a firing
+		// Signal with a new startsAt: still the same episode.
+		rebuilt := s.Source.Kind == signal.SensorKind && old.End == ""
+		return old.Key == s.Key && (old.StartsAt.Equal(s.StartsAt) || rebuilt)
+	})
 	if j >= 0 {
 		old := inc.Members[j]
 		if old.End == OutcomeResolved {

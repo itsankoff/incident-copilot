@@ -23,9 +23,9 @@ import (
 	"github.com/itsankoff/incident-copilot/internal/signal"
 )
 
-// InCluster returns the tools, and the Detectors for location's namespaces,
-// reading the API with the pod's ServiceAccount.
-func InCluster(location string, namespaces []string) ([]evidence.Tool, []sensor.Detector, error) {
+// InCluster returns the tools, and the Detectors for location's namespaces
+// except those named in off, reading the API with the pod's ServiceAccount.
+func InCluster(location string, namespaces, off []string) ([]evidence.Tool, []sensor.Detector, error) {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return nil, nil, err
@@ -38,7 +38,11 @@ func InCluster(location string, namespaces []string) ([]evidence.Tool, []sensor.
 	if err != nil {
 		return nil, nil, err
 	}
-	return Tools(c), []sensor.Detector{NewCrashLoop(c, meta, location, namespaces)}, nil
+	detectors, err := Detectors(c, meta, location, namespaces, off)
+	if err != nil {
+		return nil, nil, err
+	}
+	return Tools(c), detectors, nil
 }
 
 // Tools returns the evidence tools reading through c.
