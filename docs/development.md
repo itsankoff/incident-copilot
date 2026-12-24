@@ -77,6 +77,7 @@ The design of the environment, including the faults and the alerts, is in [`docs
 - [`github-issues.md`](manual-tests/github-issues.md): tickets in a real GitHub repository
 - [`ingest-hardening.md`](manual-tests/ingest-hardening.md): the Control plane's intake bounds
 - [`sensor-link.md`](manual-tests/sensor-link.md): the Sensor link and its Evidence queries
+- [`github-mcp.md`](manual-tests/github-mcp.md): the GitHub MCP server as an Evidence source
 
 ## Planned
 

@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/itsankoff/incident-copilot/internal/audit"
 	"github.com/itsankoff/incident-copilot/internal/evidence"
 	"github.com/itsankoff/incident-copilot/internal/redact"
+	"github.com/itsankoff/incident-copilot/internal/signal"
 )
 
 // Link is how the Control plane reaches Sensors. *link.Hub is the HTTP
@@ -25,8 +27,12 @@ type Link interface {
 }
 
 // Evidence runs Evidence queries: it routes each to the Sensor of its Target's
-// Location and audits it under its Evidence ref.
+// Location, or to an MCP server, and audits it under its Evidence ref.
 type Evidence struct {
+	// Sources are the configured Evidence sources; nil means the Sensor's
+	// typed tools in every Location. Set it before the first query.
+	Sources *Sources
+
 	locations []Location
 	link      Link
 	audit     *audit.Log
@@ -51,26 +57,40 @@ const defaultWindow = time.Hour
 // failure can be reported against it.
 func (e *Evidence) Query(ctx context.Context, incident int64, q evidence.Query) (evidence.Result, error) {
 	now := e.now()
+	if e.Sources != nil && !slices.Contains(toolNames(e.Sources.sensorTools(q.Target.Location)), q.Tool) {
+		if err := e.audit.Append(now, "evidence.refused", incident, map[string]string{"tool": q.Tool, "reason": "not on the Sensor's allowlist"}); err != nil {
+			return evidence.Result{}, fmt.Errorf("%w: %w", errAudit, err)
+		}
+		return evidence.Result{}, errors.New("tool not offered")
+	}
 	if q.Window.End.IsZero() {
 		q.Window.End = now
 	}
 	if q.Window.Start.IsZero() {
 		q.Window.Start = q.Window.End.Add(-defaultWindow)
 	}
-	ref := evidence.Ref{CallID: rand.Text(), Source: "sensor", Location: q.Target.Location, Target: q.Target, Window: q.Window}
+	ref := newRef(routeSensor, q.Target.Location, q.Target, q.Window)
 
 	ctx, cancel := context.WithTimeout(ctx, evidence.CallDeadline)
 	defer cancel()
 	answer, err := e.link.Call(ctx, ref.Location, evidence.Call{ID: ref.CallID, Query: q})
-	answer.Data, answer.Error = redact.JSON(answer.Data), redact.String(answer.Error)
+	return e.record(incident, ref, map[string]any{"ref": ref, "tool": q.Tool}, q.Tool, answer, err)
+}
 
-	entry := map[string]any{"ref": ref, "tool": q.Tool}
+func newRef(source, location string, target signal.Target, w evidence.Window) evidence.Ref {
+	return evidence.Ref{CallID: rand.Text(), Source: source, Location: location, Target: target, Window: w}
+}
+
+// record redacts what the call named ref brought back, audits it as entry with
+// its outcome, and returns it as the call's result.
+func (e *Evidence) record(incident int64, ref evidence.Ref, entry map[string]any, tool string, answer evidence.Answer, err error) (evidence.Result, error) {
+	answer.Data, answer.Error = redact.JSON(answer.Data), redact.String(answer.Error)
 	switch {
 	case err != nil:
 		entry["outcome"], entry["error"] = "error", err.Error()
 	case answer.Error != "":
 		entry["outcome"] = "tool_error"
-		err = fmt.Errorf("%s: %s", q.Tool, answer.Error)
+		err = fmt.Errorf("%s: %s", tool, answer.Error)
 	default:
 		sum := sha256.Sum256(answer.Data)
 		entry["outcome"], entry["bytes"], entry["sha256"] = "ok", len(answer.Data), hex.EncodeToString(sum[:])

@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -22,7 +23,7 @@ import (
 
 // PromptVersion names the RCA loop's prompts and tools. Change it whenever
 // they change, so investigations stay comparable.
-const PromptVersion = "rca-v2"
+const PromptVersion = "rca-v3"
 
 // Budget bounds one investigation. Running out still writes an RCA.
 type Budget struct {
@@ -70,13 +71,17 @@ var submitSpec = llm.ToolSpec{
 	Description: "Submit the root-cause analysis. This ends the investigation.",
 	Parameters: json.RawMessage(`{"type":"object","required":["summary","confidence"],"properties":{` +
 		`"summary":{"type":"array","items":` + claimSchema + `},` +
+		`"introduced_by":{"type":"object","required":["type","ref","claims"],"description":"the change that introduced the problem; leave it out when you did not look for one","properties":{` +
+		`"type":{"type":"string","enum":["rollout_revision","commit","pull_request","config_diff","image","none_found"]},` +
+		`"ref":{"type":"string","description":"the revision, commit (owner/repo@sha), pull request (owner/repo#number), config diff, or image; empty for none_found"},` +
+		`"claims":{"type":"array","items":` + claimSchema + `}}},` +
 		`"confidence":{"type":"object","required":["level","claims"],"properties":{` +
 		`"level":{"type":"string","enum":["low","medium","high"]},"claims":{"type":"array","items":` + claimSchema + `}}}}}`),
 }
 
 // systemPrompt lives in a file named for PromptVersion (CONTRIBUTING.md).
 //
-//go:embed prompts/rca-v2.txt
+//go:embed prompts/rca-v3.txt
 var systemPrompt string
 
 // incidentBrief is all the model learns about the Incident: identifiers only,
@@ -108,6 +113,7 @@ func incidentBrief(inc triage.Incident) string {
 type ledgerEntry struct {
 	Ref  evidence.Ref
 	Tool string
+	Args string // what an MCP tool was asked, redacted; "" for the Sensor's tools
 	OK   bool
 }
 
@@ -116,6 +122,7 @@ type ledgerEntry struct {
 type loopSpec struct {
 	promptVersion string
 	system, brief string
+	tools         toolset // the Evidence tools offered
 	submit        llm.ToolSpec
 	submission    string // what the model submits, such as RCA
 	milestone     string // the loop's name in the milestone log: investigation or remediation
@@ -157,18 +164,21 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 		v.logger.Info("investigation.skipped", "incident", inc.ID, "reason", reason)
 		return v.advise(ctx, inc, nil, nil, "")
 	}
-	if err := v.audit.Append(start, "investigation.started", inc.ID, map[string]any{
+	tools, err := v.evidence.toolset(ctx, inc.ID, inc.Target.Location)
+	if err != nil {
+		return err
+	}
+	if err := v.audit.Append(v.now(), "investigation.started", inc.ID, map[string]any{
 		"model": v.model, "promptVersion": PromptVersion, "budget": v.budget,
-		"tools": toolNames(evidenceTools),
+		"tools": toolNames(tools.specs),
 	}); err != nil {
 		return err
 	}
 	v.logger.Info("investigation.started", "incident", inc.ID, "model", v.model,
 		slog.Group("budget", "steps", v.budget.Steps, "tokens", v.budget.Tokens, "time", v.budget.Time.String()))
 	var inv investigation
-	var err error
 	inv.loopRun, err = v.loop(ctx, inc, loopSpec{
-		promptVersion: PromptVersion, system: systemPrompt, brief: incidentBrief(inc), submit: submitSpec, submission: "RCA",
+		promptVersion: PromptVersion, system: systemPrompt, brief: incidentBrief(inc) + tools.brief, tools: tools, submit: submitSpec, submission: "RCA",
 		milestone: "investigation",
 		nudge:     "Call submit_rca with your root-cause analysis.",
 		accept: func(arguments string) error {
@@ -246,7 +256,7 @@ func (v *Investigator) loop(ctx context.Context, inc triage.Incident, spec loopS
 	defer cancel()
 	var inv loopRun
 	msgs := []llm.Message{{Role: llm.System, Content: spec.system}, {Role: llm.User, Content: spec.brief}}
-	tools := append(slices.Clone(evidenceTools), spec.submit)
+	tools := append(slices.Clone(spec.tools.specs), spec.submit)
 
 	for !inv.submitted {
 		switch {
@@ -323,16 +333,35 @@ func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec
 		inv.submitted = true
 		return `{"ok":true}`, nil
 	}
-	if !slices.ContainsFunc(evidenceTools, func(t llm.ToolSpec) bool { return t.Name == tc.Name }) {
+	if !slices.Contains(toolNames(spec.tools.specs), tc.Name) {
 		logStep("(not offered)", false) // the name is the model's text, so it stays out
+		if err := v.audit.Append(v.now(), "evidence.refused", inc.ID, map[string]string{"tool": tc.Name, "reason": "not offered"}); err != nil {
+			return "", err
+		}
 		return `{"error":"tool not offered"}`, nil
 	}
-	res, err := v.evidence.Query(ctx, inc.ID, evidence.Query{Tool: tc.Name, Target: *inc.Target})
+	var res evidence.Result
+	var err error
+	asked := ""
+	if t, ok := spec.tools.mcp[tc.Name]; ok {
+		args := json.RawMessage(cmp.Or(strings.TrimSpace(tc.Arguments), "{}"))
+		if !json.Valid(args) || args[0] != '{' {
+			logStep(tc.Name, false)
+			if err := v.audit.Append(v.now(), "evidence.refused", inc.ID, map[string]string{"tool": tc.Name, "reason": "arguments are not a JSON object"}); err != nil {
+				return "", err
+			}
+			return `{"error":"arguments are not a JSON object"}`, nil
+		}
+		asked = string(redact.JSON(args))
+		res, err = v.evidence.queryMCP(ctx, inc.ID, *inc.Target, t, args)
+	} else {
+		res, err = v.evidence.Query(ctx, inc.ID, evidence.Query{Tool: tc.Name, Target: *inc.Target})
+	}
 	if errors.Is(err, errAudit) {
 		return "", err
 	}
 	logStep(tc.Name, err == nil)
-	inv.ledger = append(inv.ledger, ledgerEntry{Ref: res.Ref, Tool: tc.Name, OK: err == nil})
+	inv.ledger = append(inv.ledger, ledgerEntry{Ref: res.Ref, Tool: tc.Name, Args: asked, OK: err == nil})
 	if err != nil {
 		// Redacted before framing, so a cut-off private key cannot take the
 		// frame's end with it in the pass over the whole request.
@@ -435,6 +464,15 @@ func (v *Investigator) render(inv investigation, failures []gateFailure) string 
 	if inv.rca != nil {
 		b.WriteString("### Summary\n\n")
 		claims(inv.rca.Summary)
+		if ib := inv.rca.IntroducedBy; ib != nil {
+			b.WriteString("\n### Introduced by\n\n")
+			if ib.Type == NoneFound {
+				b.WriteString("No change was found that introduced this.\n\n")
+			} else {
+				fmt.Fprintf(&b, "Change: %s %s\n\n", ib.Type, code(ib.Ref))
+			}
+			claims(ib.Claims)
+		}
 		b.WriteString("\n### Confidence\n\n")
 		claims(inv.rca.Confidence.Claims)
 		for _, r := range failed[""] {
@@ -449,6 +487,10 @@ func (v *Investigator) render(inv investigation, failures []gateFailure) string 
 		outcome := "ok"
 		if !e.OK {
 			outcome = "unavailable"
+		}
+		if e.Args != "" {
+			fmt.Fprintf(&b, "- `%s`: %s with %s, at %s, %s\n", e.Ref.CallID, e.Tool, code(e.Args), e.Ref.Window.End.UTC().Format(time.RFC3339), outcome)
+			continue
 		}
 		fmt.Fprintf(&b, "- `%s`: %s on `%s`, %s to %s, %s\n", e.Ref.CallID, e.Tool, e.Ref.Target,
 			e.Ref.Window.Start.UTC().Format(time.RFC3339), e.Ref.Window.End.UTC().Format(time.RFC3339), outcome)
@@ -466,6 +508,15 @@ func confidence(inv investigation, failures []gateFailure) string {
 		return "low"
 	}
 	return inv.rca.Confidence.Level
+}
+
+// code is text the model wrote as one short code span, which it cannot close.
+func code(s string) string {
+	s = strings.Join(strings.Fields(strings.ReplaceAll(s, "`", "'")), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return "`" + s + "`"
 }
 
 func codeList(ss []string) string {
