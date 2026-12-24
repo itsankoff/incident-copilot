@@ -41,10 +41,10 @@ func InCluster(location string, namespaces []string) ([]evidence.Tool, []sensor.
 // read the allowlisted namespaces; the Sensor enforces that queries do.
 func Tools(c clientset.Interface, namespaces []string) []evidence.Tool {
 	return []evidence.Tool{
-		tool{"workload_state", c, namespaces, []probe{deployments, pods}, workloadState},
-		tool{"events", c, namespaces, []probe{pods, podEvents}, events},
-		tool{"changes", c, namespaces, []probe{deployments, replicaSets}, changes},
-		tool{"list_workloads", c, namespaces, []probe{deployments}, listWorkloads},
+		tool{"workload_state", c, namespaces, append(workloads(), pods), workloadState},
+		tool{"events", c, namespaces, append(workloads(), pods, podEvents), events},
+		tool{"changes", c, namespaces, workloads(), changes},
+		tool{"list_workloads", c, namespaces, []probe{deployments, statefulSets, daemonSets, cronJobs, jobs}, listWorkloads},
 	}
 }
 
@@ -61,6 +61,11 @@ type probe func(ctx context.Context, c clientset.Interface, namespace string) er
 
 var one = metav1.ListOptions{Limit: 1}
 
+// workloads are the probes for what read reads, whatever the Target's kind.
+func workloads() []probe {
+	return []probe{deployments, replicaSets, statefulSets, daemonSets, cronJobs, jobs}
+}
+
 func deployments(ctx context.Context, c clientset.Interface, ns string) error {
 	_, err := c.AppsV1().Deployments(ns).List(ctx, one)
 	return err
@@ -68,6 +73,26 @@ func deployments(ctx context.Context, c clientset.Interface, ns string) error {
 
 func replicaSets(ctx context.Context, c clientset.Interface, ns string) error {
 	_, err := c.AppsV1().ReplicaSets(ns).List(ctx, one)
+	return err
+}
+
+func statefulSets(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.AppsV1().StatefulSets(ns).List(ctx, one)
+	return err
+}
+
+func daemonSets(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.AppsV1().DaemonSets(ns).List(ctx, one)
+	return err
+}
+
+func cronJobs(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.BatchV1().CronJobs(ns).List(ctx, one)
+	return err
+}
+
+func jobs(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.BatchV1().Jobs(ns).List(ctx, one)
 	return err
 }
 

@@ -14,6 +14,7 @@ import (
 // read, whatever the credentials behind cfg allow (ADR 0003 D7).
 func readClients(cfg *rest.Config) (clientset.Interface, metadata.Interface, error) {
 	cfg = rest.CopyConfig(cfg)
+	cfg.QPS, cfg.Burst = 20, 40
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper { return readOnly{next} })
 	c, err := clientset.NewForConfig(cfg)
 	if err != nil {

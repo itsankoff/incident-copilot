@@ -211,9 +211,27 @@ func TestAToolIsHealthyWhenItCanReadAnAllowlistedNamespace(t *testing.T) {
 	if got := unhealthy(); len(got) != 0 {
 		t.Errorf("one unreadable namespace took away %v", got)
 	}
-	forbid["demo/replicasets"] = true
-	if got := unhealthy(); len(got) != 1 || !strings.Contains(got["changes"], "demo/replicasets is forbidden") {
-		t.Errorf("unhealthy = %v, want changes", got)
+	all := "[changes events list_workloads workload_state]"
+	for resource, want := range map[string]string{
+		"deployments": all, "statefulsets": all, "daemonsets": all, "cronjobs": all, "jobs": all,
+		"replicasets": "[changes events workload_state]",
+		"pods":        "[events workload_state]",
+		"events":      "[events]",
+	} {
+		forbid["demo/"+resource] = true
+		got := unhealthy()
+		delete(forbid, "demo/"+resource)
+		var names []string
+		for name, err := range got {
+			names = append(names, name)
+			if !strings.Contains(err, "demo/"+resource+" is forbidden") {
+				t.Errorf("%s without %s: %s", name, resource, err)
+			}
+		}
+		slices.Sort(names)
+		if fmt.Sprint(names) != want {
+			t.Errorf("without %s, unhealthy = %v, want %s", resource, names, want)
+		}
 	}
 }
 
