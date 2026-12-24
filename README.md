@@ -81,7 +81,7 @@ MCP servers are always called through incident-copilot's own client, behind read
 |---|---|
 | **Summary** | What is happening and who is affected |
 | **Started at** | When the problem began |
-| **Introduced by** | The rollout, commit, config change, or image that caused it, or "none found" |
+| **Introduced by** | The rollout, commit, pull request, config change, or image that caused it, or "none found" |
 | **Impact** | What is affected |
 | **Confidence** | `low` / `medium` / `high` |
 | **Evidence ledger** | What is affected, what was checked and is healthy, what changed for another reason, and what was not checked |
@@ -154,6 +154,7 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 | `IC_RCA_MAX_STEPS` | `8` | Control plane: LLM requests per loop, for the RCA loop and again for the remediation loop |
 | `IC_RCA_MAX_TOKENS` | `100000` | Control plane: input plus output tokens per loop |
 | `IC_RCA_TIMEOUT` | `5m` | Control plane: wall-clock budget per loop |
+| `IC_EVIDENCE_SOURCES` | unset | Control plane: a YAML or JSON list of [Evidence sources](#evidence-sources). Unset, investigations use the Sensor's tools only |
 | `IC_ENVIRONMENT_CEILINGS` | unset | Control plane: comma-separated `environment:level` entries, the autonomy ceiling of each Environment (`L0` to `L3`; this version stops at L2). An Environment not listed is treated as `production`. Unset or unparseable, every ceiling is L1 |
 | `IC_DEBUG_ADDR` | `127.0.0.1:8081` | Control plane: unauthenticated debug listener for Evidence queries, Location status, and the kill switch. Keep it on loopback |
 | `IC_SENSOR_LOCATION` | required (Sensor) | Location this Sensor serves |
@@ -166,6 +167,32 @@ Every investigation records its model, prompt, and Runbook versions, so it can b
 For the local demo, `.env.demo` (gitignored, with [`.env.demo.example`](.env.demo.example) as its template) holds the secrets, and `make control-plane` turns it into the `incident-copilot-env` Secret in `ic-control-plane`. Without `IC_GITHUB_REPO` and `IC_GITHUB_TOKEN`, the Control plane starts with the local ticketing adapter, which is for demo purposes only: it keeps tickets next to its state and shows them, read-only, at `/tickets` on its HTTP port, and it logs that it did.
 
 To check the whole path against a real GitHub repository, follow the manual test in [`docs/manual-tests/github-issues.md`](docs/manual-tests/github-issues.md).
+
+### Evidence sources
+
+Each entry of `IC_EVIDENCE_SOURCES` connects one backend. For GitHub, through the [GitHub MCP server](https://github.com/github/github-mcp-server):
+
+```sh
+IC_GITHUB_MCP_TOKEN=github_pat_...
+IC_EVIDENCE_SOURCES="[{name: github, backend: github, scope: central, route: mcp, url: 'https://api.githubcopilot.com/mcp/', credential: IC_GITHUB_MCP_TOKEN, readOnlyCredential: true, tools: [get_commit, list_commits, get_file_contents, list_pull_requests, pull_request_read, actions_list, actions_get, get_job_logs], note: 'orders is built from acme/orders'}]"
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Prefixes the source's tools: `github` offers `github_get_commit` |
+| `backend` | The system it reads. Two sources for one backend, or one server, in the same scope are rejected |
+| `scope` | `central` for every Location, or one Location's name |
+| `route` | `mcp`, or `sensor` to narrow the Sensor's own tools in one Location (`backend: kubernetes`). `relay` is not built yet |
+| `url` | The MCP server's streamable HTTP address. Redirects are not followed |
+| `credential` | The name of the environment variable holding the bearer token, never the token |
+| `readOnlyCredential` | Your statement that the token cannot write. Use a fine-grained token with read-only **Contents**, **Pull requests**, and **Actions** |
+| `acknowledgeWriteCapable` | Accepts a token that can write, and then `tools` must not be empty. Without it such a source is rejected |
+| `readOnlyFlags` | HTTP headers that switch on the server's read-only mode or narrow it. For `github`, `X-MCP-Readonly: "true"` is always sent, and `X-MCP-Toolsets` defaults to `repos,pull_requests,actions` |
+| `tools` | The allowlist. Left out, it is every tool the server marks read-only, except those that call the server's own LLM |
+| `serverLLMTools` | More tools that call the server's own LLM. They are offered only when `tools` names them |
+| `note` | What the model should know, such as which repository holds which workload |
+
+A rejected source stops the Control plane from starting. Every acceptance and rejection is in the audit log, and so is every call.
 
 ### Kill switch
 
@@ -207,6 +234,7 @@ Done:
 - [x] Local demo ticketing and readable Incident milestone logs ([#89](https://github.com/itsankoff/incident-copilot/issues/89))
 - [x] The CrashLoopBackOff Detector in the Sensor ([#54](https://github.com/itsankoff/incident-copilot/issues/54))
 - [x] One-command local demo, `make demo` ([#90](https://github.com/itsankoff/incident-copilot/issues/90), PR [#82](https://github.com/itsankoff/incident-copilot/pull/82))
+- [x] Evidence source configuration, and the GitHub MCP server as an Evidence source ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
 - [x] ADRs on the autonomy and trust model, and on product scope and platform seams
 
 In progress:
@@ -217,7 +245,7 @@ Planned:
 
 - [ ] The OOMKilled, stuck rollout, ImagePullBackOff, and FailedScheduling Detectors ([#55](https://github.com/itsankoff/incident-copilot/issues/55))
 - [ ] The full RCA shape with Gate 1 repair ([#50](https://github.com/itsankoff/incident-copilot/issues/50)), the settle window with re-investigation ([#53](https://github.com/itsankoff/incident-copilot/issues/53)), and past resolved Incidents as hypotheses ([#66](https://github.com/itsankoff/incident-copilot/issues/66))
-- [ ] More Evidence: `metrics`, `logs`, `changes`, and `list_workloads` ([#51](https://github.com/itsankoff/incident-copilot/issues/51), [#52](https://github.com/itsankoff/incident-copilot/issues/52)), and the GitHub MCP server ([#62](https://github.com/itsankoff/incident-copilot/issues/62))
+- [ ] More Evidence: `metrics`, `logs`, `changes`, and `list_workloads` ([#51](https://github.com/itsankoff/incident-copilot/issues/51), [#52](https://github.com/itsankoff/incident-copilot/issues/52))
 - [ ] The Executor and L2: `rollback_deployment`, `restart_pod`, and `scale_up`, approve, run, verify, and escalate, edits on a review page, and approval from Slack ([#57](https://github.com/itsankoff/incident-copilot/issues/57), [#58](https://github.com/itsankoff/incident-copilot/issues/58), [#59](https://github.com/itsankoff/incident-copilot/issues/59), [#60](https://github.com/itsankoff/incident-copilot/issues/60), [#61](https://github.com/itsankoff/incident-copilot/issues/61))
 - [ ] Runbooks as investigation guides and as the source of Advice, imported from Confluence ([#63](https://github.com/itsankoff/incident-copilot/issues/63), [#64](https://github.com/itsankoff/incident-copilot/issues/64), [#65](https://github.com/itsankoff/incident-copilot/issues/65))
 - [ ] ServiceNow ticketing ([#68](https://github.com/itsankoff/incident-copilot/issues/68))

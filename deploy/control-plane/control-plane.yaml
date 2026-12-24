@@ -20,9 +20,9 @@ spec:
           image: incident-copilot
           args: ["-role=control-plane"]
           # IC_ALERTMANAGER_TOKEN, and IC_GITHUB_REPO, IC_GITHUB_TOKEN,
-          # OPENROUTER_API_KEY, and IC_LLM_MODEL (default openrouter/free) when
-          # .env.demo sets them. They stay out of env below, which would
-          # override them.
+          # OPENROUTER_API_KEY, IC_LLM_MODEL (default openrouter/free), and
+          # IC_EVIDENCE_SOURCES with its credentials when .env.demo sets them.
+          # They stay out of env below, which would override them.
           envFrom:
             - secretRef: { name: incident-copilot-env }
           env:
