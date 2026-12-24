@@ -6,6 +6,7 @@ package sensor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -24,7 +25,7 @@ type Config struct {
 	Location        string
 	ControlPlaneURL string
 	Token           string
-	Namespaces      []string // the namespace allowlist the Detectors watch
+	Namespaces      []string // the namespace allowlist: what the Detectors watch and the tools may read
 }
 
 // LoadConfig builds a Config from environment variables read through getenv.
@@ -71,7 +72,35 @@ const (
 	detectEvery = 10 * time.Second
 	// checkDeadline bounds one Detector's Check.
 	checkDeadline = 30 * time.Second
+	// healthDeadline bounds one tool's health check. It is shorter than
+	// evidence.CallDeadline, so one hanging check leaves time to report the
+	// other tools.
+	healthDeadline = 10 * time.Second
 )
+
+// Scope is what the Sensor may read (ADR 0002 D7). The Sensor enforces it on
+// every Call, whatever the Control plane checked.
+type Scope struct {
+	Location   string
+	Namespaces []string // the namespace allowlist
+	// Kinds are the platform's fixed set of kinds that live in no namespace
+	// and may be read.
+	Kinds []string
+}
+
+// refusal is why t is outside the scope, or "" when it may be read.
+func (s Scope) refusal(t signal.Target) string {
+	switch {
+	case t.Location != s.Location:
+		return fmt.Sprintf("this Sensor reads only Location %s", s.Location)
+	case t.Namespace == "" && !slices.Contains(s.Kinds, t.Kind):
+		return fmt.Sprintf("kind %q needs a namespace, one of: %s; only these are read without one: %s",
+			t.Kind, strings.Join(s.Namespaces, ", "), strings.Join(s.Kinds, ", "))
+	case t.Namespace != "" && !slices.Contains(s.Namespaces, t.Namespace):
+		return fmt.Sprintf("namespace %q is outside the Sensor's allowlist: %s", t.Namespace, strings.Join(s.Namespaces, ", "))
+	}
+	return ""
+}
 
 // Sensor answers Calls from its Link and sends its Detectors' Signals over it.
 type Sensor struct {
@@ -79,6 +108,7 @@ type Sensor struct {
 	Retry time.Duration
 
 	link      Link
+	scope     Scope
 	tools     map[string]evidence.Tool
 	detectors []Detector
 	logger    *slog.Logger
@@ -91,8 +121,8 @@ type outgoing struct {
 	sentAt time.Time // zero until sent
 }
 
-func New(l Link, tools []evidence.Tool, detectors []Detector, logger *slog.Logger) *Sensor {
-	s := &Sensor{Retry: 5 * time.Second, link: l, tools: map[string]evidence.Tool{},
+func New(l Link, scope Scope, tools []evidence.Tool, detectors []Detector, logger *slog.Logger) *Sensor {
+	s := &Sensor{Retry: 5 * time.Second, link: l, scope: scope, tools: map[string]evidence.Tool{},
 		detectors: detectors, logger: logger, signals: map[string]outgoing{}}
 	for _, t := range tools {
 		s.tools[t.Name()] = t
@@ -193,9 +223,15 @@ func (s *Sensor) answer(ctx context.Context, c evidence.Call) {
 // redacts the answer, error text included, before it leaves the Location;
 // the Control plane redacts it again (ADR 0003 D8).
 func (s *Sensor) run(ctx context.Context, c evidence.Call) evidence.Answer {
+	if c.Tool == evidence.ListTools {
+		return s.health(ctx)
+	}
 	t, ok := s.tools[c.Tool]
 	if !ok {
 		return evidence.Answer{Error: "no such tool"}
+	}
+	if why := s.scope.refusal(c.Target); why != "" {
+		return evidence.Answer{Error: redact.String(why), Refused: true}
 	}
 	data, err := t.Run(ctx, c.Query)
 	if err != nil {
@@ -204,6 +240,29 @@ func (s *Sensor) run(ctx context.Context, c evidence.Call) evidence.Answer {
 	data = redact.JSON(data)
 	if len(data) > evidence.MaxAnswer {
 		return evidence.Answer{Error: "answer over 1 MiB"}
+	}
+	return evidence.Answer{Data: data}
+}
+
+// health runs every tool's health check and answers with their status, sorted
+// by name.
+func (s *Sensor) health(ctx context.Context) evidence.Answer {
+	ctx, cancel := context.WithTimeout(ctx, healthDeadline)
+	defer cancel()
+	out := make([]evidence.ToolStatus, len(s.tools))
+	var checks sync.WaitGroup
+	for i, name := range slices.Sorted(maps.Keys(s.tools)) {
+		checks.Go(func() {
+			out[i].Name = name
+			if err := s.tools[name].Check(ctx); err != nil {
+				out[i].Problem = redact.String(err.Error())
+			}
+		})
+	}
+	checks.Wait()
+	data, err := json.Marshal(out)
+	if err != nil {
+		return evidence.Answer{Error: err.Error()}
 	}
 	return evidence.Answer{Data: data}
 }

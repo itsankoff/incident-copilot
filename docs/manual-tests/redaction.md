@@ -118,7 +118,7 @@ jq -r 'select(.type == "llm.request") | .data.messages[1].content' "$RUN/audit.j
 # expect the brief: the Target, and each Signal's name, severity, startsAt, source, and link, with no
 # annotation and the link ending in X-Amz-Signature=[REDACTED]
 jq -r 'select(.type == "investigation.started") | .data.promptVersion' "$RUN/audit.jsonl"
-# expect rca-v2, whose system prompt describes the <untrusted-data> frame
+# expect rca-v5, whose system prompt describes the <untrusted-data> frame
 ```
 
 The model's tool results are recorded only as digests, so the frame itself is checked by `TestToolOutputReachesTheLLMOnlyInsideTheUntrustedFrame` in step 1. Any claim in the RCA about the Event should mention redacted values, not the secrets.

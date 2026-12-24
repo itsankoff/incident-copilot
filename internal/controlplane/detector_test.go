@@ -42,7 +42,7 @@ func (h *harness) detect(location string, sigs ...signal.Signal) {
 	srv := httptest.NewServer(hub.Handler())
 	defer srv.Close()
 	d := detected(sigs)
-	s := sensor.New(link.NewClient(srv.URL, location, location+"-sensor"), nil, []sensor.Detector{&d}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := sensor.New(link.NewClient(srv.URL, location, location+"-sensor"), sensor.Scope{}, nil, []sensor.Detector{&d}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.Detect(context.Background(), h.now)
 }
 

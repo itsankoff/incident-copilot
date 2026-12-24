@@ -22,7 +22,7 @@ import (
 
 // PromptVersion names the RCA loop's prompts and tools. Change it whenever
 // they change, so investigations stay comparable.
-const PromptVersion = "rca-v2"
+const PromptVersion = "rca-v5"
 
 // Budget bounds one investigation. Running out still writes an RCA.
 type Budget struct {
@@ -52,15 +52,6 @@ func NewInvestigator(c llm.Client, model string, b Budget, ev *Evidence, rem Rem
 
 const submitTool = "submit_rca"
 
-// noArgs is the schema of a tool that takes no arguments: the Evidence tools
-// always read the Incident's Target over the default window.
-var noArgs = json.RawMessage(`{"type":"object","properties":{}}`)
-
-var evidenceTools = []llm.ToolSpec{
-	{Name: "workload_state", Description: "The Target's spec, status, conditions, and owned pods.", Parameters: noArgs},
-	{Name: "events", Description: "Kubernetes events for the Target and its pods over the last hour.", Parameters: noArgs},
-}
-
 var claimSchema = `{"type":"object","required":["id","statement","kind","cites"],"properties":{` +
 	`"id":{"type":"string"},"statement":{"type":"string"},"kind":{"type":"string","enum":["observed","inferred"]},` +
 	`"cites":{"type":"array","items":{"type":"string"},"description":"observed: Evidence ref callIds; inferred: ids of other claims"}}}`
@@ -76,7 +67,7 @@ var submitSpec = llm.ToolSpec{
 
 // systemPrompt lives in a file named for PromptVersion (CONTRIBUTING.md).
 //
-//go:embed prompts/rca-v2.txt
+//go:embed prompts/rca-v5.txt
 var systemPrompt string
 
 // incidentBrief is all the model learns about the Incident: identifiers only,
@@ -116,6 +107,7 @@ type ledgerEntry struct {
 type loopSpec struct {
 	promptVersion string
 	system, brief string
+	tools         toolset // the Evidence tools offered
 	submit        llm.ToolSpec
 	submission    string // what the model submits, such as RCA
 	milestone     string // the loop's name in the milestone log: investigation or remediation
@@ -138,7 +130,8 @@ type loopRun struct {
 
 // investigation is what the RCA loop leaves behind.
 type investigation struct {
-	rca *RCA // nil when no answer came before a budget or an error ended it
+	rca   *RCA // nil when no answer came before a budget or an error ended it
+	tools toolset
 	loopRun
 }
 
@@ -155,20 +148,23 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 			return err
 		}
 		v.logger.Info("investigation.skipped", "incident", inc.ID, "reason", reason)
-		return v.advise(ctx, inc, nil, nil, "")
+		return v.advise(ctx, inc, toolset{}, nil, nil, "")
 	}
-	if err := v.audit.Append(start, "investigation.started", inc.ID, map[string]any{
+	tools, err := v.evidence.toolset(ctx, inc.ID, inc.Target.Location)
+	if err != nil {
+		return err
+	}
+	if err := v.audit.Append(v.now(), "investigation.started", inc.ID, map[string]any{
 		"model": v.model, "promptVersion": PromptVersion, "budget": v.budget,
-		"tools": toolNames(evidenceTools),
+		"tools": toolNames(tools.specs),
 	}); err != nil {
 		return err
 	}
 	v.logger.Info("investigation.started", "incident", inc.ID, "model", v.model,
 		slog.Group("budget", "steps", v.budget.Steps, "tokens", v.budget.Tokens, "time", v.budget.Time.String()))
-	var inv investigation
-	var err error
+	inv := investigation{tools: tools}
 	inv.loopRun, err = v.loop(ctx, inc, loopSpec{
-		promptVersion: PromptVersion, system: systemPrompt, brief: incidentBrief(inc), submit: submitSpec, submission: "RCA",
+		promptVersion: PromptVersion, system: systemPrompt, brief: incidentBrief(inc) + tools.brief(), tools: tools, submit: submitSpec, submission: "RCA",
 		milestone: "investigation",
 		nudge:     "Call submit_rca with your root-cause analysis.",
 		accept: func(arguments string) error {
@@ -190,7 +186,7 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 	// What the ticket shows: the submitted RCA, its failures, and the
 	// confidence after Gate 1.
 	if err := v.audit.Append(v.now(), "gate1.rca", inc.ID, map[string]any{
-		"passed": len(failures) == 0, "failures": failures, "rca": inv.rca, "confidence": confidence(inv, failures),
+		"passed": len(failures) == 0, "failures": failures, "rca": inv.rca, "confidence": confidence(inv, failures), "gaps": tools.gaps(),
 	}); err != nil {
 		return err
 	}
@@ -224,7 +220,7 @@ func (v *Investigator) Run(ctx context.Context, inc triage.Incident) error {
 		return err
 	}
 	v.logger.Info("rca.posted", "incident", inc.ID, "ref", inc.TicketRef)
-	return v.advise(ctx, inc, inv.rca, inv.ledger, confidence(inv, failures))
+	return v.advise(ctx, inc, tools, inv.rca, inv.ledger, confidence(inv, failures))
 }
 
 // cancelled records that inc's investigation stopped, for reason, before
@@ -246,7 +242,7 @@ func (v *Investigator) loop(ctx context.Context, inc triage.Incident, spec loopS
 	defer cancel()
 	var inv loopRun
 	msgs := []llm.Message{{Role: llm.System, Content: spec.system}, {Role: llm.User, Content: spec.brief}}
-	tools := append(slices.Clone(evidenceTools), spec.submit)
+	tools := append(slices.Clone(spec.tools.specs), spec.submit)
 
 	for !inv.submitted {
 		switch {
@@ -323,11 +319,17 @@ func (v *Investigator) toolResult(ctx context.Context, inc triage.Incident, spec
 		inv.submitted = true
 		return `{"ok":true}`, nil
 	}
-	if !slices.ContainsFunc(evidenceTools, func(t llm.ToolSpec) bool { return t.Name == tc.Name }) {
+	if !slices.Contains(toolNames(spec.tools.specs), tc.Name) {
 		logStep("(not offered)", false) // the name is the model's text, so it stays out
-		return `{"error":"tool not offered"}`, nil
+		return `{"error":"tool not offered"}`, v.evidence.refuse(inc.ID, tc.Name, "not offered")
 	}
-	res, err := v.evidence.Query(ctx, inc.ID, evidence.Query{Tool: tc.Name, Target: *inc.Target})
+	target, why := toolTarget(tc.Name, tc.Arguments, *inc.Target)
+	if why != "" {
+		logStep(tc.Name, false)
+		b, _ := json.Marshal(map[string]string{"error": why})
+		return string(b), v.evidence.refuse(inc.ID, tc.Name, why)
+	}
+	res, err := v.evidence.Query(ctx, inc.ID, evidence.Query{Tool: tc.Name, Target: target})
 	if errors.Is(err, errAudit) {
 		return "", err
 	}
@@ -424,11 +426,18 @@ func (v *Investigator) render(inv investigation, failures []gateFailure) string 
 		}
 	}
 
+	var caps []string
+	if len(failures) > 0 {
+		caps = append(caps, "claims below fail Gate 1")
+	}
+	if inv.tools.offline != "" {
+		caps = append(caps, inv.tools.offline)
+	}
 	switch {
 	case inv.rca == nil:
 		fmt.Fprintf(&b, "**No RCA:** the investigation stopped before the model answered: %s.\n\n**Confidence:** low\n\n", inv.stopped)
-	case len(failures) > 0:
-		fmt.Fprintf(&b, "**Confidence:** low (capped from %q: claims below fail Gate 1)\n\n", inv.rca.Confidence.Level)
+	case len(caps) > 0:
+		fmt.Fprintf(&b, "**Confidence:** low (capped from %q: %s)\n\n", inv.rca.Confidence.Level, strings.Join(caps, "; "))
 	default:
 		fmt.Fprintf(&b, "**Confidence:** %s\n\n", inv.rca.Confidence.Level)
 	}
@@ -439,6 +448,12 @@ func (v *Investigator) render(inv investigation, failures []gateFailure) string 
 		claims(inv.rca.Confidence.Claims)
 		for _, r := range failed[""] {
 			fmt.Fprintf(&b, "- ⚠ fails Gate 1: %s\n", r)
+		}
+	}
+	if gaps := inv.tools.gaps(); len(gaps) > 0 {
+		b.WriteString("\n### Gaps\n\n")
+		for _, g := range gaps {
+			fmt.Fprintf(&b, "- %s\n", g)
 		}
 	}
 	b.WriteString("\n### Evidence\n\n")
@@ -459,10 +474,10 @@ func (v *Investigator) render(inv investigation, failures []gateFailure) string 
 	return b.String()
 }
 
-// confidence is the RCA's level after Gate 1: low without an answer or when
-// any check fails.
+// confidence is the RCA's level after Gate 1: low without an answer, when any
+// check fails, or when the Location was offline at the start.
 func confidence(inv investigation, failures []gateFailure) string {
-	if inv.rca == nil || len(failures) > 0 {
+	if inv.rca == nil || len(failures) > 0 || inv.tools.offline != "" {
 		return "low"
 	}
 	return inv.rca.Confidence.Level

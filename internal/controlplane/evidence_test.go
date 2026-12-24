@@ -49,6 +49,8 @@ type stubTool struct {
 
 func (s *stubTool) Name() string { return "workload_state" }
 
+func (s *stubTool) Check(context.Context) error { return nil }
+
 func (s *stubTool) Run(context.Context, evidence.Query) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -99,7 +101,7 @@ func startLink(t *testing.T) *linkHarness {
 func (h *linkHarness) sensorUp(location, token string, tools ...evidence.Tool) (kill func()) {
 	h.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	s := sensor.New(link.NewClient(h.url, location, token), tools, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := sensor.New(link.NewClient(h.url, location, token), sensor.Scope{Location: location, Namespaces: []string{"demo"}}, tools, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.Retry = 5 * time.Millisecond
 	done := make(chan struct{})
 	go func() {

@@ -50,7 +50,8 @@ make cluster         # create ic-target and ic-control-plane (make kind-clusters
                      # Prometheus, Alertmanager, Loki, Alloy, and Grafana in ic-target (make observability)
 make deploy          # build the demo-svc image and deploy orders, inventory, and loadgen into ic-target
 make control-plane   # build the incident-copilot image and deploy the Control plane into ic-control-plane
-make sensor          # build the incident-copilot image and deploy the Sensor into ic-target
+make sensor          # build the incident-copilot image and deploy the Sensor into ic-target (after make deploy:
+                     # it needs the demo namespace)
 make executor        # deploy the Executor into ic-target, which advertises its Actions to the Control plane;
                      # make demo does not, so the demo's Advice is skipped
 make status          # pods in both clusters
@@ -77,6 +78,7 @@ The design of the environment, including the faults and the alerts, is in [`docs
 - [`github-issues.md`](manual-tests/github-issues.md): tickets in a real GitHub repository
 - [`ingest-hardening.md`](manual-tests/ingest-hardening.md): the Control plane's intake bounds
 - [`sensor-link.md`](manual-tests/sensor-link.md): the Sensor link and its Evidence queries
+- [`read-scope.md`](manual-tests/read-scope.md): the Sensor's read scope and RBAC, and unavailable tools as gaps in the RCA
 
 ## Planned
 

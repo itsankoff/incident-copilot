@@ -22,6 +22,24 @@ type fakeLink struct {
 	mu    sync.Mutex
 	calls []evidence.Call
 	fail  map[string]bool
+
+	tools    []evidence.ToolStatus // nil: every allowlisted tool, healthy
+	toolsErr error                 // the tool listing fails, as when offline
+}
+
+func (f *fakeLink) Tools(context.Context, string) ([]evidence.ToolStatus, error) {
+	if f.tools != nil || f.toolsErr != nil {
+		return f.tools, f.toolsErr
+	}
+	return allHealthy(), nil
+}
+
+func allHealthy() []evidence.ToolStatus {
+	var out []evidence.ToolStatus
+	for _, n := range toolNames(evidenceTools) {
+		out = append(out, evidence.ToolStatus{Name: n})
+	}
+	return out
 }
 
 func (f *fakeLink) Call(_ context.Context, _ string, c evidence.Call) (evidence.Answer, error) {

@@ -46,6 +46,10 @@ build: ## Compile all Go packages and binaries
 test: ## Run unit tests
 	go test ./...
 
+.PHONY: test-rbac
+test-rbac: ## Check in ic-target that the Sensor's ServiceAccount can only read, and no Secrets or ConfigMaps (after make deploy sensor)
+	go test -tags kind -count=1 -v -run TestSensorRBACOnKind ./internal/kubernetes
+
 .PHONY: vet
 vet: ## Run go vet
 	go vet ./...

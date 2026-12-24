@@ -15,6 +15,7 @@ package link
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -67,6 +68,9 @@ type Hub struct {
 	// Signals takes in each Detector Signal a Sensor sends, once the link has
 	// authenticated it as location's Sensor. Set it before serving.
 	Signals func(w http.ResponseWriter, r *http.Request, location string)
+	// Linked, when set, is called on its own goroutine each time a Location
+	// comes online. Set it before serving.
+	Linked func(location string)
 
 	audit *audit.Log
 	now   func() time.Time
@@ -184,6 +188,22 @@ func (h *Hub) Call(ctx context.Context, name string, c evidence.Call) (evidence.
 	}
 }
 
+// Tools asks location's Sensor for the health of its tools.
+func (h *Hub) Tools(ctx context.Context, location string) ([]evidence.ToolStatus, error) {
+	a, err := h.Call(ctx, location, evidence.Call{ID: rand.Text(), Query: evidence.Query{Tool: evidence.ListTools}})
+	if err != nil {
+		return nil, err
+	}
+	if a.Error != "" {
+		return nil, errors.New(a.Error)
+	}
+	var out []evidence.ToolStatus
+	if err := json.Unmarshal(a.Data, &out); err != nil {
+		return nil, fmt.Errorf("the Sensor's tool list: %w", err)
+	}
+	return out, nil
+}
+
 // Handler serves the Sensors' side of the link.
 func (h *Hub) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -290,6 +310,9 @@ func (h *Hub) polled(name string, l *location) error {
 			return err
 		}
 		l.online = true
+		if h.Linked != nil {
+			go h.Linked(name)
+		}
 	}
 	l.lastPoll = now
 	return nil

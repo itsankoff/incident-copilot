@@ -3,7 +3,7 @@
 # incident-copilot-sensor Secret.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: incident-copilot
+# No namespace here: it would move the RoleBindings out of the namespaces they grant.
 resources:
   - namespace.yaml
   - sensor.yaml

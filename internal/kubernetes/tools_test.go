@@ -116,7 +116,7 @@ func TestRollbackDeploymentByHand(t *testing.T) {
 
 func find(t *testing.T, name string) evidence.Tool {
 	t.Helper()
-	for _, tl := range Tools(demoCluster()) {
+	for _, tl := range Tools(demoCluster(), []string{"demo"}) {
 		if tl.Name() == name {
 			return tl
 		}
@@ -188,7 +188,7 @@ func TestCronJobPodsAreFoundThroughItsJobs(t *testing.T) {
 		&corev1.Pod{ObjectMeta: meta("other", "pod-2", owner("Job", "other", "job-2"))},
 	)
 	target := signal.Target{Namespace: "demo", Kind: "CronJob", Name: "nightly"}
-	raw, err := Tools(c)[0].Run(context.Background(), evidence.Query{Target: target})
+	raw, err := Tools(c, []string{"demo"})[0].Run(context.Background(), evidence.Query{Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestRecurringEventIsDatedByItsLastOccurrence(t *testing.T) {
 	e.EventTime = metav1.NewMicroTime(t0.Add(-3 * time.Hour))
 	e.Series = &corev1.EventSeries{Count: 9, LastObservedTime: metav1.NewMicroTime(t0.Add(-time.Minute))}
 	c := fake.NewClientset(&appsv1.Deployment{ObjectMeta: meta("orders", "dep-1", nil)}, e)
-	raw, err := Tools(c)[1].Run(context.Background(), evidence.Query{Target: orders, Window: evidence.Window{Start: t0.Add(-time.Hour), End: t0}})
+	raw, err := Tools(c, []string{"demo"})[1].Run(context.Background(), evidence.Query{Target: orders, Window: evidence.Window{Start: t0.Add(-time.Hour), End: t0}})
 	if err != nil {
 		t.Fatal(err)
 	}

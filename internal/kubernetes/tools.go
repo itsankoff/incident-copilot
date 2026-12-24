@@ -6,6 +6,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -15,7 +16,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clientset "k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 
 	"github.com/itsankoff/incident-copilot/internal/evidence"
@@ -30,29 +30,104 @@ func InCluster(location string, namespaces []string) ([]evidence.Tool, []sensor.
 	if err != nil {
 		return nil, nil, err
 	}
-	c, err := clientset.NewForConfig(cfg)
+	c, meta, err := readClients(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
-	meta, err := metadata.NewForConfig(cfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	return Tools(c), []sensor.Detector{NewCrashLoop(c, meta, location, namespaces)}, nil
+	return Tools(c, namespaces), []sensor.Detector{NewCrashLoop(c, meta, location, namespaces)}, nil
 }
 
-// Tools returns the evidence tools reading through c.
-func Tools(c clientset.Interface) []evidence.Tool {
+// Tools returns the evidence tools reading through c. Their health checks
+// read the allowlisted namespaces; the Sensor enforces that queries do.
+func Tools(c clientset.Interface, namespaces []string) []evidence.Tool {
 	return []evidence.Tool{
-		tool{"workload_state", c, workloadState},
-		tool{"events", c, events},
+		tool{"workload_state", c, namespaces, append(workloads(), pods), workloadState},
+		tool{"events", c, namespaces, append(workloads(), pods, podEvents), events},
+		tool{"changes", c, namespaces, workloads(), changes},
+		tool{"list_workloads", c, namespaces, []probe{deployments, statefulSets, daemonSets, cronJobs, jobs}, listWorkloads},
 	}
 }
 
 type tool struct {
-	name string
-	c    clientset.Interface
-	run  func(ctx context.Context, c clientset.Interface, q evidence.Query) (any, error)
+	name       string
+	c          clientset.Interface
+	namespaces []string
+	probes     []probe
+	run        func(ctx context.Context, c clientset.Interface, q evidence.Query) (any, error)
+}
+
+// probe reads at most one object of a resource a tool depends on.
+type probe func(ctx context.Context, c clientset.Interface, namespace string) error
+
+var one = metav1.ListOptions{Limit: 1}
+
+// workloads are the probes for what read reads, whatever the Target's kind.
+func workloads() []probe {
+	return []probe{deployments, replicaSets, statefulSets, daemonSets, cronJobs, jobs}
+}
+
+func deployments(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.AppsV1().Deployments(ns).List(ctx, one)
+	return err
+}
+
+func replicaSets(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.AppsV1().ReplicaSets(ns).List(ctx, one)
+	return err
+}
+
+func statefulSets(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.AppsV1().StatefulSets(ns).List(ctx, one)
+	return err
+}
+
+func daemonSets(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.AppsV1().DaemonSets(ns).List(ctx, one)
+	return err
+}
+
+func cronJobs(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.BatchV1().CronJobs(ns).List(ctx, one)
+	return err
+}
+
+func jobs(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.BatchV1().Jobs(ns).List(ctx, one)
+	return err
+}
+
+func pods(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.CoreV1().Pods(ns).List(ctx, one)
+	return err
+}
+
+func podEvents(ctx context.Context, c clientset.Interface, ns string) error {
+	_, err := c.CoreV1().Events(ns).List(ctx, one)
+	return err
+}
+
+// Check passes when every probe reads some allowlisted namespace, so one
+// namespace that was deleted or lacks its RoleBinding does not take the tool
+// away from the others.
+func (t tool) Check(ctx context.Context) error {
+	var errs []error
+	for _, ns := range t.namespaces {
+		err := t.probe(ctx, ns)
+		if err == nil {
+			return nil
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (t tool) probe(ctx context.Context, namespace string) error {
+	for _, p := range t.probes {
+		if err := p(ctx, t.c, namespace); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t tool) Name() string { return t.name }
@@ -69,11 +144,14 @@ type workload struct {
 	uid    types.UID
 	spec   any
 	status any
+	// meta and template are the workload's own metadata and its pods' spec.
+	meta     metav1.ObjectMeta
+	template corev1.PodSpec
 	// through lists the objects between the Target and its pods.
 	through []object
-	// revision and replicaSets are a Deployment's revisions, oldest first.
-	revision    string
-	replicaSets []replicaSet
+	// revision and revisions are a Deployment's revisions, oldest first.
+	revision  string
+	revisions []revision
 }
 
 type replicaSet struct {
@@ -103,7 +181,7 @@ func read(ctx context.Context, c clientset.Interface, t signal.Target) (workload
 		if err != nil {
 			return workload{}, err
 		}
-		w := workload{uid: d.UID, spec: d.Spec, status: d.Status, revision: d.Annotations[revisionAnnotation]}
+		w := workload{uid: d.UID, spec: d.Spec, status: d.Status, meta: d.ObjectMeta, template: d.Spec.Template.Spec, revision: d.Annotations[revisionAnnotation]}
 		for i := range rs.Items {
 			r := &rs.Items[i]
 			if !ownedBy(r, d.UID) {
@@ -114,9 +192,12 @@ func read(ctx context.Context, c clientset.Interface, t signal.Target) (workload
 			for _, c := range r.Spec.Template.Spec.Containers {
 				images = append(images, c.Image)
 			}
-			w.replicaSets = append(w.replicaSets, replicaSet{r.Name, r.Annotations[revisionAnnotation], r.Status.Replicas, images})
+			w.revisions = append(w.revisions, revision{
+				replicaSet: replicaSet{r.Name, r.Annotations[revisionAnnotation], r.Status.Replicas, images},
+				CreatedAt:  r.CreationTimestamp.UTC(), Annotations: deployInfo(r.ObjectMeta), ConfigMaps: configMaps(r.Spec.Template.Spec),
+			})
 		}
-		slices.SortFunc(w.replicaSets, func(a, b replicaSet) int {
+		slices.SortFunc(w.revisions, func(a, b revision) int {
 			x, _ := strconv.Atoi(a.Revision)
 			y, _ := strconv.Atoi(b.Revision)
 			return x - y
@@ -127,19 +208,19 @@ func read(ctx context.Context, c clientset.Interface, t signal.Target) (workload
 		if err != nil {
 			return workload{}, err
 		}
-		return workload{uid: s.UID, spec: s.Spec, status: s.Status}, nil
+		return workload{uid: s.UID, spec: s.Spec, status: s.Status, meta: s.ObjectMeta, template: s.Spec.Template.Spec}, nil
 	case "DaemonSet":
 		d, err := c.AppsV1().DaemonSets(t.Namespace).Get(ctx, t.Name, get)
 		if err != nil {
 			return workload{}, err
 		}
-		return workload{uid: d.UID, spec: d.Spec, status: d.Status}, nil
+		return workload{uid: d.UID, spec: d.Spec, status: d.Status, meta: d.ObjectMeta, template: d.Spec.Template.Spec}, nil
 	case "Job":
 		j, err := c.BatchV1().Jobs(t.Namespace).Get(ctx, t.Name, get)
 		if err != nil {
 			return workload{}, err
 		}
-		return workload{uid: j.UID, spec: j.Spec, status: j.Status}, nil
+		return workload{uid: j.UID, spec: j.Spec, status: j.Status, meta: j.ObjectMeta, template: j.Spec.Template.Spec}, nil
 	case "CronJob":
 		cj, err := c.BatchV1().CronJobs(t.Namespace).Get(ctx, t.Name, get)
 		if err != nil {
@@ -149,7 +230,7 @@ func read(ctx context.Context, c clientset.Interface, t signal.Target) (workload
 		if err != nil {
 			return workload{}, err
 		}
-		w := workload{uid: cj.UID, spec: cj.Spec, status: cj.Status}
+		w := workload{uid: cj.UID, spec: cj.Spec, status: cj.Status, meta: cj.ObjectMeta, template: cj.Spec.JobTemplate.Spec.Template.Spec}
 		for i := range jobs.Items {
 			if ownedBy(&jobs.Items[i], cj.UID) {
 				w.through = append(w.through, object{"Job", jobs.Items[i].Name, jobs.Items[i].UID})
@@ -198,6 +279,9 @@ type podState struct {
 }
 
 func workloadState(ctx context.Context, c clientset.Interface, q evidence.Query) (any, error) {
+	if q.Target.Namespace == "" {
+		return nodeState(ctx, c, q.Target)
+	}
 	w, err := read(ctx, c, q.Target)
 	if err != nil {
 		return nil, err
@@ -215,7 +299,11 @@ func workloadState(ctx context.Context, c clientset.Interface, q evidence.Query)
 	}
 	out := map[string]any{"spec": w.spec, "status": w.status, "pods": states}
 	if w.revision != "" {
-		out["revision"], out["replicaSets"] = w.revision, w.replicaSets
+		sets := make([]replicaSet, len(w.revisions))
+		for i, r := range w.revisions {
+			sets[i] = r.replicaSet
+		}
+		out["revision"], out["replicaSets"] = w.revision, sets
 	}
 	return out, nil
 }
@@ -235,6 +323,9 @@ type eventRecord struct {
 // than matched by a guessed name.
 func events(ctx context.Context, c clientset.Interface, q evidence.Query) (any, error) {
 	t := q.Target
+	if t.Namespace == "" {
+		return clusterEvents(ctx, c, q)
+	}
 	w, err := read(ctx, c, t)
 	if err != nil {
 		return nil, err
@@ -255,17 +346,23 @@ func events(ctx context.Context, c clientset.Interface, q evidence.Query) (any, 
 	if err != nil {
 		return nil, err
 	}
-	records := []eventRecord{}
-	for i := range list.Items {
-		e := &list.Items[i]
+	return records(list.Items, q.Window, func(o corev1.ObjectReference) bool { return about[[2]string{o.Kind, o.Name}] }), nil
+}
+
+// records are the events in w about the objects that about accepts, oldest
+// first.
+func records(events []corev1.Event, w evidence.Window, about func(corev1.ObjectReference) bool) []eventRecord {
+	out := []eventRecord{}
+	for i := range events {
+		e := &events[i]
 		at := eventTime(e)
-		if !about[[2]string{e.InvolvedObject.Kind, e.InvolvedObject.Name}] || at.Before(q.Window.Start) || at.After(q.Window.End) {
+		if !about(e.InvolvedObject) || at.Before(w.Start) || at.After(w.End) {
 			continue
 		}
-		records = append(records, eventRecord{at, e.Type, e.Reason, e.Message, e.InvolvedObject.Kind, e.InvolvedObject.Name, e.Count})
+		out = append(out, eventRecord{at, e.Type, e.Reason, e.Message, e.InvolvedObject.Kind, e.InvolvedObject.Name, e.Count})
 	}
-	slices.SortFunc(records, func(a, b eventRecord) int { return a.Time.Compare(b.Time) })
-	return records, nil
+	slices.SortFunc(out, func(a, b eventRecord) int { return a.Time.Compare(b.Time) })
+	return out
 }
 
 // eventTime is when e last happened; newer event writers set only EventTime

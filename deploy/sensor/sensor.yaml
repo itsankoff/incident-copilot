@@ -5,6 +5,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: sensor
+  namespace: incident-copilot
   labels: { app.kubernetes.io/name: sensor, app.kubernetes.io/part-of: incident-copilot }
 spec:
   replicas: 1
@@ -25,6 +26,7 @@ spec:
             - secretRef: { name: incident-copilot-sensor }
           env:
             - { name: IC_SENSOR_LOCATION, value: ic-target }
+            # The namespace allowlist. Each namespace needs its own RoleBinding below.
             - { name: IC_SENSOR_NAMESPACES, value: demo }
             - { name: IC_CONTROL_PLANE_URL, value: "http://ic-control-plane-control-plane:30080" }
           resources:
@@ -39,21 +41,50 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: sensor
+  namespace: incident-copilot
 ---
-# Read-only, cluster-wide for now: #52 narrows it to the namespace allowlist (IC_SENSOR_NAMESPACES).
+# What the Sensor may read in an allowlisted namespace: get, list, and watch
+# only, and no Secrets or ConfigMaps (ADR 0003 D7). It is bound per namespace,
+# never cluster-wide.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: incident-copilot-sensor
+  name: incident-copilot-sensor-namespace
 rules:
   - apiGroups: [""]
-    resources: [pods, events]
+    resources: [pods, pods/log, events]
     verbs: [get, list, watch]
   - apiGroups: [apps]
     resources: [deployments, replicasets, statefulsets, daemonsets]
     verbs: [get, list, watch]
   - apiGroups: [batch]
     resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+---
+# One of these per namespace in IC_SENSOR_NAMESPACES.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incident-copilot-sensor
+  namespace: demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: incident-copilot-sensor-namespace
+subjects:
+  - kind: ServiceAccount
+    name: sensor
+    namespace: incident-copilot
+---
+# Cluster-wide, nodes only. It keeps the name of the role that used to grant
+# every namespace, so applying this narrows an existing install.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: incident-copilot-sensor
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
     verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -64,6 +95,32 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: incident-copilot-sensor
+subjects:
+  - kind: ServiceAccount
+    name: sensor
+    namespace: incident-copilot
+---
+# Events about objects without a namespace, such as nodes, live in the default
+# namespace. The Sensor leaves out the events about default's own objects.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: incident-copilot-sensor-cluster-events
+  namespace: default
+rules:
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: incident-copilot-sensor-cluster-events
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: incident-copilot-sensor-cluster-events
 subjects:
   - kind: ServiceAccount
     name: sensor
