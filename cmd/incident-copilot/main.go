@@ -26,6 +26,7 @@ import (
 	"github.com/itsankoff/incident-copilot/internal/localtickets"
 	"github.com/itsankoff/incident-copilot/internal/openrouter"
 	"github.com/itsankoff/incident-copilot/internal/sensor"
+	"github.com/itsankoff/incident-copilot/internal/servicenow"
 	"github.com/itsankoff/incident-copilot/internal/signal"
 	"github.com/itsankoff/incident-copilot/internal/store"
 )
@@ -79,11 +80,13 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 	defer func() { _ = log.Close() }()
 
 	var tickets controlplane.Ticketing
-	var ticketPage http.Handler // the local adapter's page; nil for GitHub
+	var ticketPage http.Handler // the local adapter's page; nil for the others
 	repo := ""
 	if gh := cfg.GitHub; gh != nil {
 		tickets = github.New(gh.APIURL, gh.Repo, gh.Token, &http.Client{Timeout: 30 * time.Second})
 		repo = gh.Repo
+	} else if sn := cfg.ServiceNow; sn != nil {
+		tickets = servicenow.New(sn.URL, sn.User, sn.Password, sn.CloseCode, &http.Client{Timeout: 30 * time.Second})
 	} else {
 		local, err := localtickets.Open(filepath.Join(filepath.Dir(cfg.StatePath), "tickets.db"), time.Now)
 		if err != nil {
@@ -91,8 +94,8 @@ func runControlPlane(ctx context.Context, logger *slog.Logger) error {
 		}
 		defer func() { _ = local.CloseDB() }()
 		tickets, ticketPage = local, local.Handler()
-		logger.Warn("IC_GITHUB_REPO and IC_GITHUB_TOKEN unset: using the local ticketing adapter, for demo purposes only, "+
-			"with its tickets at /tickets; production uses GitHub Issues, and ServiceNow is planned (#68)", "adapter", local.Name())
+		logger.Warn("IC_GITHUB_* and IC_SERVICENOW_* unset: using the local ticketing adapter, for demo purposes only, "+
+			"with its tickets at /tickets; production uses GitHub Issues or ServiceNow", "adapter", local.Name())
 	}
 	tokens := map[string]string{}
 	for _, l := range cfg.Locations {

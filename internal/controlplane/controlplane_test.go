@@ -113,6 +113,8 @@ func (f *fakeTickets) Comment(_ context.Context, ref, body string) error {
 
 func (f *fakeTickets) Name() string { return "fake" }
 
+func (f *fakeTickets) Mention(ref string) string { return "#" + ref }
+
 func (f *fakeTickets) URL(ref string) string { return "https://tickets.example/" + ref }
 
 type harness struct {
@@ -121,8 +123,8 @@ type harness struct {
 	url     string
 	store   *store.Store
 	log     *audit.Log
-	tickets *fakeTickets
-	logs    *syncBuffer // the Control plane's log, at every level
+	tickets *fakeTickets // nil with another adapter
+	logs    *syncBuffer  // the Control plane's log, at every level
 	cp      *Server
 	now     time.Time
 	close   func()
@@ -149,7 +151,7 @@ func start(t *testing.T, dir string, tickets *fakeTickets, sources []signal.Sour
 }
 
 // startWith is start with an Investigator built by inv, when set.
-func startWith(t *testing.T, dir string, tickets *fakeTickets, sources []signal.Source, wrap func(*store.Store) Store,
+func startWith(t *testing.T, dir string, tickets Ticketing, sources []signal.Source, wrap func(*store.Store) Store,
 	inv func(*store.Store, *audit.Log, Ticketing, *slog.Logger, func() time.Time) *Investigator) *harness {
 	t.Helper()
 	st, err := store.Open(filepath.Join(dir, "state.db"))
@@ -160,7 +162,8 @@ func startWith(t *testing.T, dir string, tickets *fakeTickets, sources []signal.
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, dir: dir, store: st, log: log, tickets: tickets, logs: &syncBuffer{}, now: t0.Add(time.Minute)}
+	fake, _ := tickets.(*fakeTickets)
+	h := &harness{t: t, dir: dir, store: st, log: log, tickets: fake, logs: &syncBuffer{}, now: t0.Add(time.Minute)}
 	logger := slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	var s Store = st
 	if wrap != nil {

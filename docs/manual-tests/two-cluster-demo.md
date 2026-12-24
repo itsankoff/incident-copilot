@@ -58,7 +58,7 @@ fire() { # ALERTNAME DEPLOYMENT [--end=...]
     --annotation=description=MANUAL-TEST-ANNOTATION --alertmanager.url=http://localhost:9093
 }
 icp logs deploy/control-plane | jq -r .msg
-# expect: "IC_GITHUB_REPO and IC_GITHUB_TOKEN unset: using the local ticketing adapter, for demo purposes only, ..."
+# expect: "IC_GITHUB_* and IC_SERVICENOW_* unset: using the local ticketing adapter, for demo purposes only, ..."
 # and "control plane listening"
 ```
 

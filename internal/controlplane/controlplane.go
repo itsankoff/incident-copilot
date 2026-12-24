@@ -37,6 +37,8 @@ type Ticketing interface {
 	SetTitle(ctx context.Context, ref, title string) error
 	// Name names the adapter in the Control plane's log.
 	Name() string
+	// Mention is how a ticket's text names ticket ref, such as #42.
+	Mention(ref string) string
 	// URL is where a human reads ticket ref, or "" when the adapter cannot say.
 	URL(ref string) string
 }
@@ -380,7 +382,7 @@ func (s *Server) apply(ctx context.Context, incs []triage.Incident, d triage.Dec
 	case triage.Open:
 		recurrenceRef := ""
 		if inc.RecurrenceOf != 0 {
-			recurrenceRef = incs[index(incs, inc.RecurrenceOf)].TicketRef
+			recurrenceRef = s.tickets.Mention(incs[index(incs, inc.RecurrenceOf)].TicketRef)
 		}
 		ref, err := s.tickets.Create(ctx, title(inc), body(inc, recurrenceRef))
 		if err != nil {
@@ -519,12 +521,12 @@ func title(inc triage.Incident) string {
 	return t
 }
 
-// body is the ticket's opening text; recurrenceRef is the ticket of the
-// Incident it is a recurrence of, if any.
+// body is the ticket's opening text; recurrenceRef names the ticket of
+// the Incident it is a recurrence of, if any.
 func body(inc triage.Incident, recurrenceRef string) string {
 	var b strings.Builder
 	if inc.RecurrenceOf != 0 {
-		fmt.Fprintf(&b, "**Recurrence of:** Incident %d, ticket #%s\n\n", inc.RecurrenceOf, recurrenceRef)
+		fmt.Fprintf(&b, "**Recurrence of:** Incident %d, ticket %s\n\n", inc.RecurrenceOf, recurrenceRef)
 	}
 	if inc.Target == nil {
 		fmt.Fprintf(&b, "**Target:** none. No Signal names a workload; grouped by Signal name, key `%s`.\n\n", inc.Key)

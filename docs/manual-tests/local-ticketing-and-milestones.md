@@ -42,8 +42,8 @@ grep -vE '^IC_GITHUB_(REPO|TOKEN)=' .env.demo.full > .env.demo
 V=local-$(date +%s)
 make control-plane sensor VERSION=$V
 icp logs deploy/control-plane -c control-plane | jq -c 'select(.adapter == "local" or .msg == "control plane listening") | {level, msg, ticketing}'
-# expect a WARN "IC_GITHUB_REPO and IC_GITHUB_TOKEN unset: using the local ticketing adapter, for demo purposes
-# only, with its tickets at /tickets; production uses GitHub Issues, and ServiceNow is planned (#68)"
+# expect a WARN "IC_GITHUB_* and IC_SERVICENOW_* unset: using the local ticketing adapter, for demo purposes
+# only, with its tickets at /tickets; production uses GitHub Issues or ServiceNow"
 # and "control plane listening" with ticketing "local"
 ```
 
@@ -114,7 +114,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -XPOST localhost:18080/tickets/1   # ex
 curl -s localhost:18080/tickets/1 | grep -c MANUAL-TEST-ANNOTATION         # expect 0
 ```
 
-Open <http://localhost:18080/tickets> in a browser. The banner says the tickets are for demo purposes only, and that production uses GitHub Issues with ServiceNow planned. Ticket 1 shows its Target and Signals, then the RCA comment, rendered as a tracker would show them.
+Open <http://localhost:18080/tickets> in a browser. The banner says the tickets are for demo purposes only, and that production uses GitHub Issues or ServiceNow. Ticket 1 shows its Target and Signals, then the RCA comment, rendered as a tracker would show them.
 
 Resolve the alert:
 

@@ -38,6 +38,9 @@ func (g *Issues) URL(ref string) string {
 	return "https://github.com/" + g.repo + "/issues/" + ref
 }
 
+// Mention is the form GitHub turns into a link.
+func (g *Issues) Mention(ref string) string { return "#" + ref }
+
 // Create opens an issue and returns its number.
 func (g *Issues) Create(ctx context.Context, title, body string) (string, error) {
 	var out struct {

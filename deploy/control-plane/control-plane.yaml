@@ -20,6 +20,7 @@ spec:
           image: incident-copilot
           args: ["-role=control-plane"]
           # IC_ALERTMANAGER_TOKEN, and IC_GITHUB_REPO, IC_GITHUB_TOKEN,
+          # IC_SERVICENOW_* and the variable its credential names,
           # OPENROUTER_API_KEY, and IC_LLM_MODEL (default openrouter/free) when
           # .env.demo sets them. They stay out of env below, which would
           # override them.

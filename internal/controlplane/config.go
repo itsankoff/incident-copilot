@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,14 +13,15 @@ import (
 
 // Config is the Control plane's configuration. Packaging and the
 // configuration model are still to be decided (PRD placeholders), so for now
-// it is one Alertmanager Signal source and one GitHub repository.
+// it is one Alertmanager Signal source and one ticketing system.
 type Config struct {
 	ListenAddr   string
 	StatePath    string // SQLite
 	AuditPath    string // hash-chained JSONL
 	Alertmanager signal.Source
-	GitHub       *GitHub // nil: the local ticketing adapter, for demos
-	LLM          *LLM    // nil: Incidents are not investigated
+	GitHub       *GitHub
+	ServiceNow   *ServiceNow // with GitHub also nil: the local ticketing adapter, for demos
+	LLM          *LLM        // nil: Incidents are not investigated
 	Locations    []Location
 	Policy       Policy // autonomy ceilings per Environment
 	DebugAddr    string // loopback only: see Evidence.DebugHandler
@@ -38,6 +40,14 @@ type GitHub struct {
 	APIURL string
 	Repo   string // owner/name
 	Token  string
+}
+
+// ServiceNow is the ServiceNow ticketing configuration.
+type ServiceNow struct {
+	URL       string // the instance, e.g. https://acme.service-now.com
+	User      string
+	Password  string // what IC_SERVICENOW_CREDENTIAL refers to
+	CloseCode string // resolution code of an incident incident-copilot closes
 }
 
 // LLM is the RCA loop's model and budgets. OpenRouter is the only provider.
@@ -80,6 +90,13 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if missing != nil {
 		return Config{}, missing
 	}
+	var err error
+	if cfg.ServiceNow, err = parseServiceNow(getenv); err != nil {
+		return Config{}, err
+	}
+	if cfg.ServiceNow != nil && (getenv("IC_GITHUB_REPO") != "" || getenv("IC_GITHUB_TOKEN") != "") {
+		return Config{}, fmt.Errorf("IC_GITHUB_* and IC_SERVICENOW_*: choose one ticketing system")
+	}
 	switch repo, token := getenv("IC_GITHUB_REPO"), getenv("IC_GITHUB_TOKEN"); {
 	case repo != "" && token != "":
 		cfg.GitHub = &GitHub{APIURL: env("IC_GITHUB_API_URL", "https://api.github.com"), Repo: repo, Token: token}
@@ -90,7 +107,6 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		cfg.LLM = &LLM{Key: key, Model: env("IC_LLM_MODEL", "openrouter/free")}
 		// Conservative defaults until the eval harness tunes them.
 		b := &cfg.LLM.Budget
-		var err error
 		if b.Steps, err = positiveInt(env("IC_RCA_MAX_STEPS", "8")); err != nil {
 			return Config{}, fmt.Errorf("IC_RCA_MAX_STEPS: %w", err)
 		}
@@ -106,12 +122,36 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if tokens := cfg.Alertmanager.Tokens; len(tokens) > 2 || slices.Contains(tokens, "") {
 		return Config{}, fmt.Errorf("IC_ALERTMANAGER_TOKEN: want one token, or two comma-separated during rotation")
 	}
-	var err error
 	if cfg.Locations, err = parseLocations(getenv("IC_LOCATIONS")); err != nil {
 		return Config{}, err
 	}
 	cfg.Policy = parsePolicy(getenv("IC_ENVIRONMENT_CEILINGS"))
 	return cfg, nil
+}
+
+// parseServiceNow is nil when ServiceNow is not configured. Its errors never
+// repeat a value that could be the password.
+func parseServiceNow(getenv func(string) string) (*ServiceNow, error) {
+	base, user, credential := getenv("IC_SERVICENOW_URL"), getenv("IC_SERVICENOW_USER"), getenv("IC_SERVICENOW_CREDENTIAL")
+	if base == "" && user == "" && credential == "" {
+		return nil, nil
+	}
+	if base == "" || user == "" || credential == "" {
+		return nil, fmt.Errorf("IC_SERVICENOW_URL, IC_SERVICENOW_USER, and IC_SERVICENOW_CREDENTIAL: set all three, or none")
+	}
+	// The password travels with every request, so only loopback may skip TLS.
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && (u.Scheme != "http" || u.Hostname() != "127.0.0.1")) {
+		return nil, fmt.Errorf("IC_SERVICENOW_URL: want the instance's https URL, such as https://acme.service-now.com, with no credential in it")
+	}
+	sn := &ServiceNow{URL: strings.TrimSuffix(base, "/"), User: user, Password: getenv(credential), CloseCode: getenv("IC_SERVICENOW_CLOSE_CODE")}
+	if sn.Password == "" {
+		return nil, fmt.Errorf("IC_SERVICENOW_CREDENTIAL: want the name of a set environment variable that holds the password, not the password itself")
+	}
+	if sn.CloseCode == "" {
+		sn.CloseCode = "No resolution provided"
+	}
+	return sn, nil
 }
 
 // parsePolicy reads comma-separated environment:level entries. A missing or
